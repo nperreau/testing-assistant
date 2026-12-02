@@ -225,6 +225,7 @@ export function Chat(props: Props) {
         <Messages
           events={events}
           reasoning={meta?.reasoning}
+          allPassed={!!meta?.stepsTotal && meta.stepsPassed === meta.stepsTotal}
           live={live}
           testId={testId}
           runId={runId}
@@ -477,6 +478,8 @@ interface MessagesProps {
   events: UiEvent[];
   /** The run's reasoning switch, if it had one. */
   reasoning?: "on" | "off";
+  /** The run is over and every step of the test passed. */
+  allPassed: boolean;
   live: boolean;
   testId: string;
   runId: string | null;
@@ -484,7 +487,7 @@ interface MessagesProps {
   onPrompt(n: number): void;
 }
 
-function Messages({ events, reasoning, live, testId, runId, onImage, onPrompt }: MessagesProps) {
+function Messages({ events, reasoning, allPassed, live, testId, runId, onImage, onPrompt }: MessagesProps) {
   const out: React.ReactNode[] = [];
   // Model calls by decision index; each is shown once, with the action, retry or step result it led to.
   const decided = new Map<number, DecidedEvent>();
@@ -669,7 +672,15 @@ function Messages({ events, reasoning, live, testId, runId, onImage, onPrompt }:
       case "run-finished": {
         const s = e.stats;
         out.push(
-          <Summary key={i} status={e.status} actions={actions} steps={steps}>
+          <Summary
+            key={i}
+            status={e.status}
+            actions={actions}
+            steps={steps}
+            allPassed={allPassed}
+            testId={testId}
+            runId={runId}
+          >
             {s.actions} actions · {s.modelCalls} model calls · {s.rejections} retried · {statsTokens(s)} · {(s.durationMs / 1000).toFixed(1)} s
           </Summary>,
         );
@@ -700,14 +711,32 @@ function Summary({
   status,
   actions,
   steps,
+  allPassed,
+  testId,
+  runId,
   children,
 }: {
   status: string;
   actions: ActionEvent[];
   steps: Map<string, string>;
+  /** The run is over and every step passed: the action list can be exported. */
+  allPassed: boolean;
+  testId: string;
+  runId: string | null;
   children: React.ReactNode;
 }) {
   const [copied, setCopied] = useState(false);
+  const [exporting, setExporting] = useState<"idle" | "busy" | "error">("idle");
+  const exportJson = async () => {
+    if (!runId) return;
+    setExporting("busy");
+    try {
+      downloadJson(`${slug(testId)}.actions.json`, await api.trace(testId, runId));
+      setExporting("idle");
+    } catch {
+      setExporting("error");
+    }
+  };
   const byStep = new Map<string, TraceAction[]>();
   for (const a of actions) byStep.set(a.stepId, [...(byStep.get(a.stepId) ?? []), a.trace]);
 
@@ -752,10 +781,34 @@ function Summary({
         >
           {copied ? "Copied" : "Copy as text"}
         </button>
+        {allPassed && runId && (
+          <button
+            className="btn ghost small"
+            onClick={() => void exportJson()}
+            disabled={exporting === "busy"}
+            title="Download the run's action list (steps, actions and locators) as a JSON file"
+          >
+            {exporting === "busy" ? "Exporting…" : "Export JSON"}
+          </button>
+        )}
+        {exporting === "error" && <span className="error-text small">Couldn't load this run's actions. Try again.</span>}
       </div>
     </div>
   );
 }
+
+function downloadJson(fileName: string, data: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+const slug = (s: string) => s.replace(/\.ya?ml$/i, "").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "test";
 
 // ---------- tokens and reasoning ----------
 
