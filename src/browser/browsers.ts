@@ -4,13 +4,14 @@
  * The list comes from Playwright's browser registry (an internal module of the pinned
  * playwright-core version; if it ever moves, a fixed list is used instead). Two kinds:
  *   - Playwright's downloads (Chromium, Firefox, WebKit): always listed, installable from here.
- *   - Installed browser apps Playwright can drive (Chrome, Edge and their beta/dev builds):
- *     listed only when found on this computer.
+ *   - Installed browser apps Playwright can drive (Chrome, Edge, Firefox and their beta/dev
+ *     builds): listed only when found on this computer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { chromium, firefox, webkit } from "playwright";
 
 export type Engine = "chromium" | "firefox" | "webkit";
 
@@ -64,8 +65,8 @@ const DOWNLOADS: Record<string, { id: string; engine: Engine; fallbackTitle: str
   webkit: { id: "webkit", engine: "webkit", fallbackTitle: "WebKit" },
 };
 
-/** Installed apps by channel prefix. Firefox's own channels (moz-firefox) are left out: they hung in testing. */
-const APPS: Record<string, string> = { chrome: "Google Chrome", msedge: "Microsoft Edge" };
+/** Installed apps by channel prefix. Mozilla's Firefox is driven over WebDriver BiDi. */
+const APPS: Record<string, string> = { chrome: "Google Chrome", msedge: "Microsoft Edge", "moz-firefox": "Mozilla Firefox" };
 
 /** The install name ("chromium", "firefox", "webkit") for a setting value, if Playwright downloads it. */
 export function downloadName(id: string | undefined): string | undefined {
@@ -81,18 +82,18 @@ export function engineOf(id: string | undefined): Engine {
 }
 
 function appLabel(name: string): string | undefined {
-  const [base, ...rest] = name.split("-");
-  const app = APPS[base!];
-  if (!app) return undefined;
-  return [app, ...rest.map((r) => r[0]!.toUpperCase() + r.slice(1))].join(" ");
+  const base = Object.keys(APPS).find((b) => name === b || name.startsWith(`${b}-`));
+  if (!base) return undefined;
+  const rest = name.slice(base.length + 1).split("-").filter(Boolean);
+  return [APPS[base], ...rest.map((r) => r[0]!.toUpperCase() + r.slice(1))].join(" ");
 }
 
-function exists(p: () => string | undefined): boolean {
+function pathOf(e: RegistryExecutable): string | undefined {
   try {
-    const path = p();
-    return !!path && existsSync(path);
+    const p = e.executablePath();
+    return p && existsSync(p) ? p : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -112,6 +113,7 @@ export function listBrowsers(): BrowserOption[] {
     return !!e?.directory && existsSync(reg.marker(e.directory));
   };
   const apps: BrowserOption[] = [];
+  const seen = new Set<string>();
   const downloads: BrowserOption[] = [];
   for (const e of exes) {
     const dl = DOWNLOADS[e.name];
@@ -128,9 +130,12 @@ export function listBrowsers(): BrowserOption[] {
       continue;
     }
     const label = appLabel(e.name);
-    if (label && e.browserName === "chromium" && exists(() => e.executablePath())) {
-      apps.push({ id: e.name, label, engine: "chromium", downloadable: false, installed: true });
-    }
+    const path = label ? pathOf(e) : undefined;
+    // Firefox's beta/nightly lookups fall back to the regular Firefox: list each program once.
+    if (!label || !path || seen.has(path.toLowerCase())) continue;
+    seen.add(path.toLowerCase());
+    const engine: Engine = e.browserName === "firefox" ? "firefox" : "chromium";
+    apps.push({ id: e.name, label, engine, downloadable: false, installed: true });
   }
   return [...apps, ...downloads];
 }
@@ -231,7 +236,7 @@ export async function installBrowser(name: string, onProgress?: (s: InstallState
   read(child.stdout!);
   read(child.stderr!);
 
-  const done = new Promise<void>((ok, fail) => {
+  const exited = new Promise<void>((ok, fail) => {
     child.on("error", (e) => fail(new InstallError(`couldn't start the Playwright installer: ${e.message}`)));
     child.on("exit", (code, signal) => {
       if (code === 0) return ok();
@@ -239,6 +244,8 @@ export async function installBrowser(name: string, onProgress?: (s: InstallState
       fail(new InstallError(`installing Playwright's ${DOWNLOADS[name]!.fallbackTitle} failed: ${why}`));
     });
   });
+  // Installed is not enough: some builds won't start on some systems (Firefox on Windows 11 here).
+  const done = exited.then(() => checkStarts(name));
   current = { state, child, done, listeners };
   notify();
   try {
@@ -253,6 +260,17 @@ export async function installBrowser(name: string, onProgress?: (s: InstallState
     notify();
     last = { ...state };
     current = undefined;
+  }
+}
+
+async function checkStarts(name: string): Promise<void> {
+  const type = { chromium, firefox, webkit }[DOWNLOADS[name]!.engine];
+  try {
+    const browser = await type.launch({ headless: true, timeout: 30_000 });
+    await browser.close();
+  } catch (e) {
+    const why = String((e as Error).message ?? e).split(/\r?\n/)[0];
+    throw new InstallError(`Playwright's ${DOWNLOADS[name]!.fallbackTitle} is installed, but this computer won't start it (${why}). Choose another browser.`);
   }
 }
 

@@ -31,13 +31,15 @@ describe("browser list", () => {
     expect(downloads.map((b) => b.engine).sort()).toEqual(["chromium", "firefox", "webkit"]);
   });
 
-  it("lists installed apps only, and no Firefox channels or helper downloads", () => {
-    for (const b of list.filter((x) => !x.downloadable)) {
+  it("lists installed apps only, once each, and no helper downloads", () => {
+    const apps = list.filter((x) => !x.downloadable);
+    for (const b of apps) {
       expect(b.installed).toBe(true);
-      expect(b.engine).toBe("chromium");
-      expect(b.id).toMatch(/^(chrome|msedge)(-|$)/);
+      expect(b.id).toMatch(/^(chrome|msedge|moz-firefox)(-|$)/);
+      expect(b.engine).toBe(b.id.startsWith("moz-") ? "firefox" : "chromium");
     }
-    expect(list.some((b) => /moz|ffmpeg|winldd|headless|wsl/.test(b.id))).toBe(false);
+    expect(new Set(apps.map((b) => b.label)).size).toBe(apps.length);
+    expect(list.some((b) => /ffmpeg|winldd|headless|wsl/.test(b.id))).toBe(false);
   });
 
   it("maps setting values to engines", () => {
@@ -47,5 +49,6 @@ describe("browser list", () => {
     expect(engineOf("firefox")).toBe("firefox");
     expect(engineOf("webkit")).toBe("webkit");
     expect(engineOf("msedge")).toBe("chromium");
+    expect(engineOf("moz-firefox")).toBe("firefox");
   });
 });

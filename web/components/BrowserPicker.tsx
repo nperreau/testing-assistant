@@ -103,6 +103,8 @@ export function BrowserPicker({ value, onChange, onError }: Props) {
             <div style={{ width: `${Math.max(2, running.percent)}%` }} />
           </div>
         </div>
+      ) : lastForThis?.status === "failed" && selected?.installed ? (
+        <p className="provider-check bad">{lastForThis.error}</p>
       ) : selected?.downloadable && !selected.installed ? (
         <div className="install">
           {lastForThis?.status === "failed" && <p className="provider-check bad">{lastForThis.error}</p>}
