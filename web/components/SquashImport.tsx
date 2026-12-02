@@ -88,6 +88,7 @@ export function SquashImport({ settings, baseURL, onSettings, onImported, onClos
     try {
       const items = picked.map((r) => ({ testCaseId: r.test.testCaseId, datasetId: datasets[r.test.testCaseId] }));
       const result = await api.squashImport(items, site.trim(), opts);
+      onSettings(result.settings); // the site URL is remembered for next time
       setDone(result);
       const ids = result.results.flatMap((r) => (r.ok ? [r.id] : []));
       const clean = result.results.every((r) => r.ok && !r.valueConflicts.length && !r.warnings.length);

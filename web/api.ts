@@ -29,7 +29,10 @@ export type SquashPreview = {
   results: ({ ok: true; test: ImportedTest; existing: { id: string; name: string }[] } | { ok: false; testCaseId: number; error: string })[];
   unknown: string[];
 };
-export type SquashImported = { results: ((SquashImportResult & { ok: true }) | { ok: false; testCaseId: number; error: string })[] };
+export type SquashImported = {
+  results: ((SquashImportResult & { ok: true }) | { ok: false; testCaseId: number; error: string })[];
+  settings: PublicSettings;
+};
 
 export interface RunOptions {
   headed: boolean;

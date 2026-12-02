@@ -39,6 +39,8 @@ describe("rich text", () => {
     expect(htmlToLine("<ul><li>Cr&eacute;er</li><li>&Agrave; faire &amp; voir</li></ul>")).toBe("Créer À faire & voir");
     expect(htmlToLine("a<br/>b")).toBe("a b");
     expect(htmlToLine(undefined)).toBe("");
+    // Placeholders in angle brackets aren't tags.
+    expect(htmlToLine("<p>Je saisis <login> puis &lt;mdp&gt;</p>")).toBe("Je saisis <login> puis <mdp>");
   });
 
   test("Gherkin scripts keep their step lines", () => {
@@ -50,6 +52,8 @@ describe("rich text", () => {
     expect(datasetValues({ parameters: [{ parameter_name: "login", parameter_value: "alice" }] })).toEqual({ login: "alice" });
     expect(datasetValues({ parameters: [{ parameter: { name: "login" }, value: "bob" }] })).toEqual({ login: "bob" });
     expect(datasetValues({ name: "x" })).toBeUndefined();
+    // Names in one list, values in another.
+    expect(datasetValues({ parameters: [{ id: 1, name: "login" }], parameter_values: [{ parameter_name: "login", parameter_value: "carol" }] })).toEqual({ login: "carol" });
   });
 });
 
@@ -95,6 +99,20 @@ const CASES: Record<number, unknown> = {
   },
   14: { _type: "scripted-test-case", id: 14, name: "Gherkin", kind: "SCRIPTED", script: "Feature: F\n Scenario: S\n  Given I open ${page}\n  Then I see it" },
   15: { _type: "exploratory-test-case", id: 15, name: "Explo", kind: "EXPLORATORY", charter: "look around" },
+  // Kinds given only by _type.
+  16: { _type: "exploratory-test-case", id: 16, name: "Explo 2", charter: "look around" },
+  17: { _type: "scripted-test-case", id: 17, name: "Gherkin 2", steps: [], script: "Scenario: S\n  Given I log in" },
+  // "path" is an environment variable on every computer.
+  18: {
+    _type: "keyword-test-case",
+    id: 18,
+    name: "Keywords",
+    parameters: [{ name: "login" }, { name: "path" }],
+    steps: [
+      { _type: "keyword-step", index: 0, keyword: "GIVEN", action: "I open ${path}" },
+      { _type: "keyword-step", index: 1, keyword: "WHEN", action: "I type <login> and <other>" },
+    ],
+  },
 };
 
 let squash: Server;
@@ -210,6 +228,17 @@ describe("import through the UI server", () => {
     expect(tc12.test.steps).toEqual(["Étape B"]);
     expect(tc12.test.warnings.join()).toMatch(/calls itself/);
     expect(tc99).toMatchObject({ ok: false, error: expect.stringMatching(/not found/) });
+  });
+
+  test("kinds from _type, keyword steps, <param> placeholders, names the computer's environment already uses", async () => {
+    const r = await api("POST", "squash/preview", { refs: "16 17 18" });
+    const [tc16, tc17, tc18] = r.data.results;
+    expect(tc16).toMatchObject({ ok: false, error: expect.stringMatching(/exploratory/) });
+    expect(tc17.test).toMatchObject({ kind: "SCRIPTED", steps: ["Given I log in"] });
+    expect(tc18.test.kind).toBe("KEYWORD");
+    expect(tc18.test.steps).toEqual(["Given I open {{path_2}}", "When I type {{login}} and <other>"]);
+    expect(tc18.test.variables.map((v: { name: string }) => v.name)).toEqual(["login", "path_2"]);
+    expect(tc18.test.warnings.join()).toMatch(/"path" is an environment variable/);
   });
 
   test("options: no checks, prerequisite first", async () => {

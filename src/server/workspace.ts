@@ -12,6 +12,12 @@ import { readEnvFile, writeEnvValue } from "./envfile.ts";
 
 const ID = /^[a-z0-9][a-z0-9-]*$/;
 
+/**
+ * This computer's own environment variables, taken before any .env is loaded. A test variable
+ * with one of these names would read the computer's value (Windows ignores case: `username`).
+ */
+const OS_ENV = new Set(Object.keys(process.env).map((k) => k.toLowerCase()));
+
 export interface TestSummary {
   id: string;
   name: string;
@@ -222,6 +228,12 @@ export class Workspace {
     }
     return this.get(id);
   }
+
+  /** Whether a new variable can't take this name: the computer's environment already has it. */
+  reservedName = (name: string): boolean => {
+    const own = Object.keys(readEnvFile(this.envFile)).some((k) => k.toLowerCase() === name.toLowerCase());
+    return !own && OS_ENV.has(name.toLowerCase());
+  };
 
   /** Tests imported from this Squash TM test case. */
   findSquash(url: string, testCaseId: number): string[] {

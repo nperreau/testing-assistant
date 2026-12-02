@@ -289,7 +289,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       checks?: boolean;
       prerequisite?: boolean;
     };
-    const opts: ImportOptions = { checks: body.checks !== false, prerequisite: !!body.prerequisite };
+    const opts: ImportOptions = { checks: body.checks !== false, prerequisite: !!body.prerequisite, reserved: ws.reservedName };
     const client = squashClient();
     const url = client.conn.url;
     const fail = (e: unknown) => (e instanceof SquashError || e instanceof ValidationError ? e.message : `${(e as Error).message}`);
@@ -333,7 +333,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       }
       const sq = settings.get().squash;
       if (sq && sq.baseURL !== baseURL) settings.saveSquash({ ...sq, baseURL });
-      return json(res, 200, { results });
+      return json(res, 200, { results, settings: settings.public() });
     }
     throw new HttpError(404, `no route for ${method} /api/squash/${b ?? ""}`);
   }

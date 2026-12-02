@@ -19,6 +19,8 @@ export interface ImportOptions {
   prerequisite?: boolean;
   /** Dataset whose values the variables get. */
   datasetId?: number;
+  /** Names a variable must not take (e.g. this computer's environment variables). */
+  reserved?: (name: string) => boolean;
 }
 
 export interface ImportedVariable {
@@ -69,13 +71,18 @@ function decodeEntities(s: string): string {
   });
 }
 
+/** HTML tags rich text uses. Anything else in angle brackets, like a `<login>` placeholder, is text. */
+const TAG =
+  /<\/?(?:p|br|b|strong|i|em|u|s|strike|span|div|ul|ol|li|a|h[1-6]|table|thead|tbody|tfoot|tr|td|th|font|sup|sub|code|pre|blockquote|img|hr|col|colgroup|caption|figure|figcaption|mark|small|big|del|ins|label|section|article|header|footer|nav|center|o:p)\b[^>]*>/gi;
+
 /** Rich text (HTML) → one line of plain text. */
 export function htmlToLine(html: unknown): string {
   if (typeof html !== "string") return "";
   const text = html
     .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<br\s*\/?>|<\/(p|div|li|h\d|tr)>/gi, "\n")
-    .replace(/<[^>]*>/g, "");
+    .replace(TAG, "");
   return decodeEntities(text)
     .split(/\n/)
     .map((l) => l.replace(/\s+/g, " ").trim())
@@ -91,7 +98,14 @@ const PARAM = /\$\{\s*([^}\s]+)\s*\}/g;
 /** Maps Squash parameter names to variable names, keeping them distinct. */
 class ParamNames {
   readonly byParam = new Map<string, string>();
+  /** Parameters the test case declares: only these are taken from `<name>` placeholders. */
+  readonly declared = new Set<string>();
   private readonly used = new Set<string>();
+
+  constructor(
+    private readonly reserved: (name: string) => boolean,
+    private readonly warnings: string[],
+  ) {}
 
   name(param: string): string {
     const known = this.byParam.get(param);
@@ -99,15 +113,21 @@ class ParamNames {
     let base = param.replace(/[^A-Za-z0-9_]/g, "_");
     if (!/^[A-Za-z_]/.test(base)) base = `_${base}`;
     let name = base;
-    for (let i = 2; this.used.has(name); i++) name = `${base}_${i}`;
-    this.used.add(name);
+    // Lower case: Windows environment variable names ignore case.
+    for (let i = 2; this.used.has(name.toLowerCase()) || this.reserved(name); i++) name = `${base}_${i}`;
+    if (name !== base && this.reserved(base)) {
+      this.warnings.push(`parameter "${param}" became {{${name}}}: "${base}" is an environment variable of this computer, which the test would read instead`);
+    }
+    this.used.add(name.toLowerCase());
     this.byParam.set(param, name);
     return name;
   }
 
-  /** `${param}` → `{{name}}` (Gherkin `<param>` placeholders are left as they are). */
+  /** `${param}`, and `<param>` for a declared parameter (keyword and Gherkin steps), → `{{name}}`. */
   rewrite(text: string): string {
-    return text.replace(PARAM, (_, p: string) => `{{${this.name(p)}}}`);
+    return text
+      .replace(PARAM, (_, p: string) => `{{${this.name(p)}}}`)
+      .replace(/<([A-Za-z0-9_.-]+)>/g, (all, p: string) => (this.declared.has(p) ? `{{${this.name(p)}}}` : all));
   }
 }
 
@@ -139,6 +159,14 @@ function stepKind(s: Json): "call" | "keyword" | "action" | "unknown" {
   return "unknown";
 }
 
+/** STANDARD, SCRIPTED, KEYWORD or EXPLORATORY, from `kind` or else from `_type` ("scripted-test-case"…). */
+function kindOf(tc: Json): string {
+  const k = str(tc.kind) ?? str(tc.test_case_kind);
+  if (k) return k.toUpperCase();
+  const t = String(tc._type ?? "").toLowerCase();
+  return t.includes("exploratory") ? "EXPLORATORY" : t.includes("scripted") ? "SCRIPTED" : t.includes("keyword") ? "KEYWORD" : "STANDARD";
+}
+
 const KEYWORDS: Record<string, string> = { GIVEN: "Given", WHEN: "When", THEN: "Then", AND: "And", BUT: "But" };
 
 /** The step lines of a Gherkin script (keywords kept; structure, tables and tags dropped). */
@@ -166,18 +194,18 @@ interface Ctx {
 async function addSteps(ctx: Ctx, tc: Json, path: number[]): Promise<void> {
   const id = num(tc.id) ?? path.at(-1)!;
   const where = path.length > 1 ? ` (in called test case ${id})` : "";
-  const kind = String(tc.kind ?? tc.test_case_kind ?? "STANDARD").toUpperCase();
+  const kind = kindOf(tc);
   const script = str(tc.script);
 
   if (kind.includes("EXPLORATORY")) throw new SquashError(`test case ${id} is exploratory: it has a charter, not steps, so there is nothing to import`);
 
-  if (kind.includes("SCRIPTED") || kind.includes("GHERKIN") || (script && !tc.steps)) {
+  const steps = arr(tc.steps, tc.test_steps, tc.testSteps);
+  if (kind.includes("SCRIPTED") || kind.includes("GHERKIN") || (script?.trim() && !steps?.length)) {
     if (!script?.trim()) throw new SquashError(`scripted test case ${id} has no script (fields: ${fields(tc)})`);
     for (const l of gherkinSteps(script)) ctx.steps.push(ctx.params.rewrite(l));
     return;
   }
 
-  const steps = arr(tc.steps, tc.test_steps, tc.testSteps);
   if (!steps) throw new SquashError(`Squash TM's answer for test case ${id} has no list of steps (fields: ${fields(tc)})`);
   const ordered = steps.map((s, i) => ({ s, i: num(s.index) ?? i })).sort((a, b) => a.i - b.i).map((x) => x.s);
 
@@ -228,8 +256,10 @@ async function addSteps(ctx: Ctx, tc: Json, path: number[]): Promise<void> {
 
 /** Reads the parameter values of a dataset: `{ squashParamName: value }`. */
 export function datasetValues(ds: Json): Record<string, string> | undefined {
-  const list = arr(ds.parameters, ds.parameter_values, ds.parameterValues, ds.values, ds.dataset_param_values);
-  if (!list) return undefined;
+  // Several lists may be present (e.g. parameter names in one, values in another): read them all.
+  const lists = [ds.parameters, ds.parameter_values, ds.parameterValues, ds.values, ds.dataset_param_values].map((v) => arr(v)).filter((l) => l !== undefined);
+  if (!lists.length) return undefined;
+  const list = lists.flat();
   const out: Record<string, string> = {};
   for (const p of list) {
     const param = p.parameter as Json | undefined;
@@ -244,12 +274,16 @@ export async function importTestCase(client: SquashClient, testCaseId: number, o
   const tc = await client.testCase(testCaseId);
   const name = htmlToLine(tc.name) || `Squash test case ${testCaseId}`;
   const reference = htmlToLine(tc.reference) || undefined;
-  const ctx: Ctx = { client, opts, params: new ParamNames(), warnings: [], steps: [] };
+  const warnings: string[] = [];
+  const ctx: Ctx = { client, opts, params: new ParamNames(opts.reserved ?? (() => false), warnings), warnings, steps: [] };
 
   // Declared parameters first, so their names win over ones only found in the text.
   for (const p of arr(tc.parameters) ?? []) {
     const n = str(p.name);
-    if (n) ctx.params.name(n);
+    if (n) {
+      ctx.params.declared.add(n);
+      ctx.params.name(n);
+    }
   }
 
   const prerequisite = htmlToLine(tc.prerequisite) || undefined;
@@ -284,7 +318,7 @@ export async function importTestCase(client: SquashClient, testCaseId: number, o
     testCaseId,
     name: reference ? `${reference} - ${name}` : name,
     reference,
-    kind: String(tc.kind ?? "STANDARD"),
+    kind: kindOf(tc),
     steps: ctx.steps,
     variables,
     prerequisite,
