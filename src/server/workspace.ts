@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
-import { placeholdersIn, TestFileSchema } from "../testfile.ts";
+import { placeholdersIn, TestFileSchema, type SquashLink } from "../testfile.ts";
+import type { ImportedTest } from "../squash/convert.ts";
 import { readEnvFile, writeEnvValue } from "./envfile.ts";
 
 const ID = /^[a-z0-9][a-z0-9-]*$/;
@@ -35,6 +36,20 @@ export interface TestDto {
   onStepFailure: "stop" | "continue";
   /** Settings the UI doesn't edit (setup, useState, saveState), kept as they are. */
   advanced: string[];
+  /** The Squash TM test case it was imported from. */
+  squash?: SquashLink;
+}
+
+export interface SquashImportResult {
+  id: string;
+  name: string;
+  /** false: an existing test (imported earlier from the same test case) was updated. */
+  created: boolean;
+  /** Variables whose dataset value was written to .env. */
+  valuesWritten: string[];
+  /** Variables that already had another value in .env (shared by all tests): left as they were. */
+  valueConflicts: string[];
+  warnings: string[];
 }
 
 export const SaveTestSchema = z.object({
@@ -126,6 +141,7 @@ export class Workspace {
       }),
       onStepFailure: (raw.settings as { onStepFailure?: "stop" | "continue" } | undefined)?.onStepFailure ?? "stop",
       advanced: ["setup", "useState", "saveState"].filter((k) => raw[k] !== undefined),
+      ...(raw.squash && typeof raw.squash === "object" ? { squash: raw.squash as SquashLink } : {}),
     };
   }
 
@@ -168,6 +184,8 @@ export class Workspace {
     let name = base;
     for (let i = 2; taken.has(name); i++) name = `${base} ${i}`;
     doc.set("name", name);
+    // Re-importing from Squash TM updates the original, not the copy.
+    doc.delete("squash");
     const copy = this.freeId(name);
     writeFileSync(join(this.dir, `${copy}.yaml`), doc.toString({ lineWidth: 0 }));
     return copy;
@@ -188,6 +206,7 @@ export class Workspace {
     }
     if (t.onStepFailure !== "stop") out.settings = { onStepFailure: t.onStepFailure };
     for (const k of ["setup", "useState", "saveState"]) if (raw[k] !== undefined) out[k] = raw[k];
+    if (raw.squash !== undefined) out.squash = raw.squash;
     out.steps = t.steps;
     if (raw.bench !== undefined) out.bench = raw.bench;
 
@@ -202,6 +221,65 @@ export class Workspace {
       else delete process.env[v.name];
     }
     return this.get(id);
+  }
+
+  /** Tests imported from this Squash TM test case. */
+  findSquash(url: string, testCaseId: number): string[] {
+    return this.list()
+      .map((t) => t.id)
+      .filter((id) => {
+        const sq = this.raw(id).squash as Partial<SquashLink> | undefined;
+        return sq?.url === url && sq.testCaseId === testCaseId;
+      });
+  }
+
+  /**
+   * Writes an imported Squash TM test case: a new test, or, if one was imported from the same
+   * test case before, an update of its name, steps and variables (its site URL and other
+   * settings stay). Dataset values go to .env only where a variable has no other value yet.
+   */
+  importSquash(imp: ImportedTest, squashUrl: string, baseURL: string): SquashImportResult {
+    const existing = this.findSquash(squashUrl, imp.testCaseId);
+    if (existing.length > 1) {
+      throw new ValidationError(`tests ${existing.join(", ")} were all imported from Squash test case ${imp.testCaseId}: delete all but one, then import again`);
+    }
+    const id = existing[0] ?? this.freeId(imp.name);
+    const raw = existing[0] ? this.raw(id) : {};
+    const oldVars = (raw.variables ?? {}) as Record<string, { secret?: boolean; env?: string }>;
+
+    const out: Record<string, unknown> = { name: imp.name, baseURL: existing[0] ? raw.baseURL : baseURL };
+    if (imp.variables.length) {
+      out.variables = Object.fromEntries(
+        imp.variables.map((v) => {
+          const secret = oldVars[v.name]?.secret ?? v.secret;
+          return [v.name, secret ? { from: "env", secret: true } : { from: "env" }];
+        }),
+      );
+    }
+    for (const k of ["settings", "setup", "useState", "saveState"]) if (raw[k] !== undefined) out[k] = raw[k];
+    out.squash = { url: squashUrl, testCaseId: imp.testCaseId, ...(imp.datasetId ? { datasetId: imp.datasetId } : {}) } satisfies SquashLink;
+    out.steps = imp.steps;
+
+    const check = TestFileSchema.safeParse(out);
+    if (!check.success) throw new ValidationError(z.prettifyError(check.error));
+    writeFileSync(join(this.dir, `${id}.yaml`), stringifyYaml(out, { lineWidth: 0 }));
+
+    const env = readEnvFile(this.envFile);
+    const valuesWritten: string[] = [];
+    const valueConflicts: string[] = [];
+    for (const v of imp.variables) {
+      if (v.value === undefined) continue;
+      const current = env[v.name];
+      if (current !== undefined && current !== "" && current !== v.value) {
+        valueConflicts.push(v.name);
+        continue;
+      }
+      if (current === v.value) continue;
+      writeEnvValue(this.envFile, v.name, v.value);
+      if (v.value) process.env[v.name] = v.value;
+      valuesWritten.push(v.name);
+    }
+    return { id, name: imp.name, created: !existing[0], valuesWritten, valueConflicts, warnings: imp.warnings };
   }
 
   delete(id: string) {

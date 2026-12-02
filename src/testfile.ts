@@ -24,6 +24,13 @@ export const SetupRequestSchema = z.object({
 });
 export type SetupRequest = z.infer<typeof SetupRequestSchema>;
 
+export const SquashLinkSchema = z.object({
+  url: z.string(),
+  testCaseId: z.number().int().positive(),
+  datasetId: z.number().int().positive().optional(),
+});
+export type SquashLink = z.infer<typeof SquashLinkSchema>;
+
 export const TestFileSchema = z.object({
   name: z.string().min(1),
   baseURL: z.url(),
@@ -44,6 +51,8 @@ export const TestFileSchema = z.object({
   /** HTTP requests run before exploring and again before the replay, e.g. to reset test data. */
   setup: z.array(SetupRequestSchema).default([]),
   steps: z.array(z.string().min(1)).min(1),
+  /** The Squash TM test case this test was imported from (re-importing updates this file). */
+  squash: SquashLinkSchema.optional(),
 });
 
 export type TestFile = z.infer<typeof TestFileSchema>;

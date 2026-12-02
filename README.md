@@ -25,6 +25,15 @@ This opens the Testing Assistant in your browser (`http://127.0.0.1:7357`), with
 
 **A model from an API link** (LM Studio or any OpenAI-compatible server, on this computer or another): in the chat's model list choose **+ Add an API link (LM Studio…)** and paste the address in any form (`localhost:1234`, `http://192.168.1.20:1234/v1`, a full `…/v1/chat/completions` link). It is tidied up, checked, saved as a provider, and its models join the list (loaded ones first; embedding models hidden). In LM Studio, start the server from the Developer tab or with `lms server start`.
 
+**Import from Squash TM** (sidebar): connect once with Squash TM's address (any page of it, e.g. `https://squash.example.com/squash`) and an API token (or user name and password), then paste test case ids or links copied from Squash's address bar and press **Read from Squash TM**. Each test case's steps are shown before anything is saved:
+
+- an action becomes a step; its expected result becomes a `Check: …` step (can be turned off);
+- called test cases are inlined; keyword (BDD) and Gherkin test cases give their `Given/When/Then` lines; exploratory ones can't be imported;
+- parameters `${name}` become variables `{{name}}`; pick a dataset to fill their values. Values in `tests/.env` are shared by all tests, so an existing different value is kept and reported, never overwritten;
+- the prerequisite is shown, or added as the first step if you ask.
+
+Squash TM doesn't know your site's address: give the site URL once. The test file records the Squash test case (`squash:`), so importing the same test case again updates that test's name, steps and variables and keeps its site URL. The token or password is stored in `.explorer/secrets.env`. A company HTTPS certificate needs `NODE_EXTRA_CA_CERTS=<ca.pem>` when starting the tool. So far the import has only been tested against a fake server built from the documented API; field names may differ between Squash TM versions, and an unknown shape is reported with the fields that were found.
+
 **AI provider & settings** (sidebar): turn providers on (Ollama, LM Studio, llama.cpp, vLLM, OpenAI, OpenRouter, or any OpenAI-compatible server), set endpoints, Ollama's context size and API keys, and press **Test** to see which models a server offers. All models of all enabled providers appear in the chat's model list. Settings live in `.explorer/ui.json`, API keys in `.explorer/secrets.env` (never sent back to the browser).
 
 Options: `npm run explorer -- ui --workspace <dir> --port <n> --no-open` (`--fixture` starts the fixture site). The server only listens on `127.0.0.1` and every API call needs a per-session token embedded in the page.

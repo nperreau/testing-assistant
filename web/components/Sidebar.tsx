@@ -14,6 +14,7 @@ interface Props {
   onDuplicate(id: string): void;
   onDelete(id: string): void;
   onSettings(): void;
+  onImportSquash(): void;
 }
 
 export function statusDot(meta?: RunMeta | null, running?: boolean) {
@@ -183,7 +184,7 @@ function TestRow({ test, selected, running, onSelect, onRename, onDuplicate, onD
   );
 }
 
-export function Sidebar({ tests, selected, activeRun, workspace, onSelect, onCreate, onRename, onDuplicate, onDelete, onSettings }: Props) {
+export function Sidebar({ tests, selected, activeRun, workspace, onSelect, onCreate, onRename, onDuplicate, onDelete, onSettings, onImportSquash }: Props) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
 
@@ -226,6 +227,9 @@ export function Sidebar({ tests, selected, activeRun, workspace, onSelect, onCre
           + New test
         </button>
       )}
+      <button className="btn ghost block import-squash" onClick={onImportSquash}>
+        ⇩ Import from Squash TM…
+      </button>
 
       <nav className="test-list" aria-label="Tests">
         {tests.length === 0 && <p className="muted small pad">No tests in this workspace yet.</p>}

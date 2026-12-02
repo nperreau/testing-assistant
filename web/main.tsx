@@ -6,6 +6,7 @@ import { Sidebar } from "./components/Sidebar.tsx";
 import { Editor, draftFromTest, draftToSave, type Draft } from "./components/Editor.tsx";
 import { Chat } from "./components/Chat.tsx";
 import { SettingsDialog } from "./components/Settings.tsx";
+import { SquashImport } from "./components/SquashImport.tsx";
 
 interface AppState {
   workspace: string;
@@ -21,6 +22,7 @@ function App() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [models, setModels] = useState<ProviderModels[] | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [squashOpen, setSquashOpen] = useState(false);
   const [toast, setToast] = useState<{ kind: "error" | "info"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -144,6 +146,21 @@ function App() {
     }
   };
 
+  const imported = async (ids: string[]) => {
+    setSquashOpen(false);
+    notify("info", ids.length > 1 ? `${ids.length} tests imported from Squash TM` : "Test imported from Squash TM");
+    try {
+      await refresh();
+      // Re-read the open test too: an import may have updated it.
+      if (confirmLeave()) {
+        if (selected === ids[0]) setSelected(null);
+        setTimeout(() => setSelected(ids[0]!), 0);
+      }
+    } catch (e) {
+      fail(e);
+    }
+  };
+
   const run = async (choice: ModelChoice, opts: RunOptions): Promise<RunMeta | null> => {
     if (!selected) return null;
     if (dirty && !(await save())) {
@@ -181,6 +198,7 @@ function App() {
         onDuplicate={(id) => void duplicate(id)}
         onDelete={(id) => void remove(id)}
         onSettings={() => setSettingsOpen(true)}
+        onImportSquash={() => setSquashOpen(true)}
       />
       {test && draft ? (
         <>
@@ -228,6 +246,15 @@ function App() {
             notify("info", "Settings saved");
           }}
           onError={fail}
+        />
+      )}
+      {squashOpen && (
+        <SquashImport
+          settings={state.settings}
+          baseURL={draft?.baseURL}
+          onSettings={(s) => setState((st) => (st ? { ...st, settings: s } : st))}
+          onImported={(ids) => void imported(ids)}
+          onClose={() => setSquashOpen(false)}
         />
       )}
       {toast && (

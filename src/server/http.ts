@@ -21,7 +21,9 @@ import { EndpointError } from "../llm/endpoint.ts";
 import { ModelError } from "../llm/types.ts";
 import { TestFileError } from "../testfile.ts";
 import { Busy, type RunManager } from "./runs.ts";
-import { ConnectError, connectLink, listModels, modelFor, ProviderSchema, type SettingsStore } from "./settings.ts";
+import { ConnectError, connectLink, listModels, modelFor, ProviderSchema, SQUASH_SECRET_ENV, type SettingsStore } from "./settings.ts";
+import { checkConnection, normalizeSquashUrl, parseTestCaseRefs, SquashClient, SquashError } from "../squash/client.ts";
+import { importTestCase, type ImportOptions } from "../squash/convert.ts";
 import { NotFound, ValidationError, type Workspace } from "./workspace.ts";
 
 const WEB_DIR = fileURLToPath(new URL("../../web/", import.meta.url));
@@ -179,6 +181,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       return json(res, 200, { ...draft, warnings });
     }
 
+    if (a === "squash") return squashRoute(req, res, method, b);
+
     if (a === "settings" && method === "PUT") {
       const body = (await readJson(req)) as { settings: unknown; apiKeys?: Record<string, string> };
       return json(res, 200, settings.save(body.settings, body.apiKeys ?? {}));
@@ -250,6 +254,90 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     throw new HttpError(404, `no route for ${method} ${path}`);
   }
 
+  function squashClient(): SquashClient {
+    const sq = settings.get().squash;
+    const secret = process.env[SQUASH_SECRET_ENV];
+    if (!sq || !secret) throw new HttpError(400, "connect to Squash TM first");
+    return new SquashClient({ url: sq.url, auth: sq.auth, username: sq.username, secret });
+  }
+
+  const MAX_IMPORT = 50;
+
+  async function squashRoute(req: IncomingMessage, res: ServerResponse, method: string, b?: string) {
+    // Connect (or change the connection): checks it before saving.
+    if (!b && method === "PUT") {
+      const body = (await readJson(req)) as { url?: string; auth?: string; username?: string; secret?: string };
+      const auth = body.auth === "basic" ? "basic" : "token";
+      const username = body.username?.trim() || undefined;
+      if (auth === "basic" && !username) throw new HttpError(400, "enter the Squash TM user name");
+      const prev = settings.get().squash;
+      const secret = body.secret || (prev?.auth === auth ? process.env[SQUASH_SECRET_ENV] : undefined);
+      if (!secret) throw new HttpError(400, auth === "token" ? "paste a Squash TM API token" : "enter the password");
+      let url: string;
+      try {
+        url = await checkConnection({ url: normalizeSquashUrl(body.url ?? ""), auth, username, secret });
+      } catch (e) {
+        throw e instanceof SquashError ? new HttpError(400, e.message) : e;
+      }
+      return json(res, 200, settings.saveSquash({ ...prev, url, auth, username }, body.secret || undefined));
+    }
+
+    const body = (await readJson(req)) as {
+      refs?: string;
+      items?: { testCaseId?: unknown; datasetId?: unknown }[];
+      baseURL?: string;
+      checks?: boolean;
+      prerequisite?: boolean;
+    };
+    const opts: ImportOptions = { checks: body.checks !== false, prerequisite: !!body.prerequisite };
+    const client = squashClient();
+    const url = client.conn.url;
+    const fail = (e: unknown) => (e instanceof SquashError || e instanceof ValidationError ? e.message : `${(e as Error).message}`);
+
+    // Reads test cases without saving anything, so the user can choose datasets and check the steps.
+    if (b === "preview" && method === "POST") {
+      const { ids, unknown } = parseTestCaseRefs(body.refs ?? "");
+      if (!ids.length) throw new HttpError(400, unknown.length ? `not a test case id or link: ${unknown.join(" ")}` : "enter test case ids or links");
+      if (ids.length > MAX_IMPORT) throw new HttpError(400, `at most ${MAX_IMPORT} test cases at a time`);
+      const results = await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const imp = await importTestCase(client, id, opts);
+            const existing = ws.findSquash(url, id).map((tid) => ({ id: tid, name: ws.get(tid).name }));
+            return { ok: true as const, test: imp, existing };
+          } catch (e) {
+            return { ok: false as const, testCaseId: id, error: fail(e) };
+          }
+        }),
+      );
+      return json(res, 200, { results, unknown });
+    }
+
+    if (b === "import" && method === "POST") {
+      const items = (body.items ?? []).map((it) => ({ testCaseId: Number(it.testCaseId), datasetId: it.datasetId == null ? undefined : Number(it.datasetId) }));
+      if (!items.length) throw new HttpError(400, "nothing to import");
+      if (items.length > MAX_IMPORT) throw new HttpError(400, `at most ${MAX_IMPORT} test cases at a time`);
+      if (items.some((it) => !Number.isSafeInteger(it.testCaseId) || (it.datasetId !== undefined && !Number.isSafeInteger(it.datasetId)))) {
+        throw new HttpError(400, "bad test case or dataset id");
+      }
+      const baseURL = (body.baseURL ?? "").trim();
+      if (!URL.canParse(baseURL)) throw new HttpError(400, "the site URL must be a full URL, like https://app.example.com");
+      const results = [];
+      for (const it of items) {
+        try {
+          const imp = await importTestCase(client, it.testCaseId, { ...opts, datasetId: it.datasetId });
+          results.push({ ok: true as const, ...ws.importSquash(imp, url, baseURL) });
+        } catch (e) {
+          results.push({ ok: false as const, testCaseId: it.testCaseId, error: fail(e) });
+        }
+      }
+      const sq = settings.get().squash;
+      if (sq && sq.baseURL !== baseURL) settings.saveSquash({ ...sq, baseURL });
+      return json(res, 200, { results });
+    }
+    throw new HttpError(404, `no route for ${method} /api/squash/${b ?? ""}`);
+  }
+
   function streamEvents(req: IncomingMessage, res: ServerResponse, testId: string, runId: string) {
     res.writeHead(200, {
       "content-type": "text/event-stream",
@@ -272,7 +360,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
         : e instanceof NotFound ? 404
         : e instanceof ValidationError || e instanceof ZodError || e instanceof TestFileError || e instanceof ConnectError || e instanceof EndpointError || e instanceof ConfigError ? 400
         : e instanceof Busy ? 409
-        : e instanceof ModelError || e instanceof ProviderError ? 502
+        : e instanceof ModelError || e instanceof ProviderError || e instanceof SquashError ? 502
         : 500;
       const message = e instanceof ZodError ? e.issues.map((i) => i.message).join("; ") : (e as Error).message;
       json(res, status, { error: message });

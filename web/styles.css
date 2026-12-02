@@ -401,3 +401,17 @@ details.thought pre {
 .draft-steps .icon { margin-top: 4px; }
 .draft-vars { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-direction: column; gap: 4px; }
 .draft-vars li { display: flex; gap: 10px; align-items: baseline; }
+
+/* import from Squash TM */
+.import-squash { margin-top: 6px; }
+.squash-conn { margin-bottom: 12px; }
+.squash-connected { align-items: center; }
+.squash-conn-actions { align-items: center; margin-top: 4px; }
+.squash-refs { field-sizing: fixed; height: 84px; overflow: auto; resize: vertical; font-size: 13px; }
+.squash-options { align-items: center; margin: 4px 0 10px; }
+.squash-cases, .squash-results { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 10px; }
+.squash-case { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.squash-case-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.squash-case details { margin-top: 6px; }
+.squash-case summary { cursor: pointer; color: var(--muted); }
+.squash-steps { margin: 6px 0; padding-left: 22px; font-size: 13px; display: flex; flex-direction: column; gap: 3px; }

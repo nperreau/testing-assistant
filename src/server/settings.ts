@@ -38,6 +38,16 @@ export const SettingsSchema = z.object({
   headed: z.boolean().default(false),
   /** Playwright channel: "chrome", "msedge", or "" for the bundled Chromium. */
   channel: z.string().default("chrome"),
+  /** Squash TM connection for importing test cases. The token or password is in secrets.env. */
+  squash: z
+    .object({
+      url: z.string().min(1),
+      auth: z.enum(["token", "basic"]),
+      username: z.string().optional(),
+      /** Site URL given to imported tests. */
+      baseURL: z.string().optional(),
+    })
+    .optional(),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -51,7 +61,10 @@ export const DEFAULT_PROVIDERS: Provider[] = [
 ];
 
 /** What the browser gets: settings plus, per provider, whether a key is stored. */
-export type PublicSettings = Omit<Settings, "providers"> & { providers: (Provider & { hasKey: boolean })[] };
+export type PublicSettings = Omit<Settings, "providers"> & { providers: (Provider & { hasKey: boolean })[]; squashHasSecret: boolean };
+
+/** Where the Squash TM token or password is kept (in secrets.env and the process environment). */
+export const SQUASH_SECRET_ENV = "EXPLORER_SQUASH_SECRET";
 
 export class SettingsStore {
   private readonly file: string;
@@ -83,7 +96,19 @@ export class SettingsStore {
     return {
       ...this.settings,
       providers: this.settings.providers.map((p) => ({ ...p, hasKey: !!(p.apiKeyEnv && process.env[p.apiKeyEnv]) })),
+      squashHasSecret: !!process.env[SQUASH_SECRET_ENV],
     };
+  }
+
+  /** Saves the Squash TM connection; `secret` replaces the stored token/password when given. */
+  saveSquash(squash: NonNullable<Settings["squash"]>, secret?: string): PublicSettings {
+    if (secret) {
+      writeEnvValue(this.secretsFile, SQUASH_SECRET_ENV, secret);
+      process.env[SQUASH_SECRET_ENV] = secret;
+    }
+    this.settings = { ...this.settings, squash };
+    writeFileSync(this.file, JSON.stringify(this.settings, null, 2) + "\n");
+    return this.public();
   }
 
   /**
@@ -168,10 +193,19 @@ export async function listModels(p: Provider, timeoutMs = 4000, apiKey?: string)
 }
 
 /** "fetch failed" says nothing; name the actual cause. */
-function networkError(e: unknown): string {
+export function networkError(e: unknown): string {
   const err = e as Error & { cause?: { code?: string; message?: string } };
   if (err.name === "TimeoutError") return "no answer (timeout)";
   switch (err.cause?.code) {
+    case "SELF_SIGNED_CERT_IN_CHAIN":
+    case "DEPTH_ZERO_SELF_SIGNED_CERT":
+    case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":
+    case "UNABLE_TO_GET_ISSUER_CERT_LOCALLY":
+      return "the server's HTTPS certificate isn't trusted (a company certificate? start the tool with NODE_EXTRA_CA_CERTS=<path to the CA .pem>)";
+    case "CERT_HAS_EXPIRED":
+      return "the server's HTTPS certificate has expired";
+    case "ERR_TLS_CERT_ALTNAME_INVALID":
+      return "the server's HTTPS certificate is for another host name";
     case "ECONNREFUSED":
       return "not running (nothing answers at this address)";
     case "ENOTFOUND":

@@ -7,11 +7,30 @@ import type { RunMeta, SaveTest, TestDto, TestSummary } from "../src/server/work
 import type { Trace } from "../src/trace/trace.schema.ts";
 import type { DecisionLogEntry } from "../src/llm/log.ts";
 import type { StepDraft } from "../src/agent/draft-steps.ts";
+import type { ImportedTest } from "../src/squash/convert.ts";
+import type { SquashImportResult } from "../src/server/workspace.ts";
 
-export type { StepDraft, UiEvent, ModelChoice, ProviderModels, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
+export type { ImportedTest, SquashImportResult, StepDraft, UiEvent, ModelChoice, ProviderModels, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
 export type Provider = PublicSettings["providers"][number];
 /** "default" sends no reasoning switch: the model does what it normally does. */
 export type ReasoningChoice = "default" | "on" | "off";
+export interface SquashConnectInput {
+  url: string;
+  auth: "token" | "basic";
+  username?: string;
+  /** Empty: keep the stored token/password. */
+  secret?: string;
+}
+export interface SquashImportOptions {
+  checks: boolean;
+  prerequisite: boolean;
+}
+export type SquashPreview = {
+  results: ({ ok: true; test: ImportedTest; existing: { id: string; name: string }[] } | { ok: false; testCaseId: number; error: string })[];
+  unknown: string[];
+};
+export type SquashImported = { results: ((SquashImportResult & { ok: true }) | { ok: false; testCaseId: number; error: string })[] };
+
 export interface RunOptions {
   headed: boolean;
   reasoning: ReasoningChoice;
@@ -60,6 +79,13 @@ export const api = {
       "providers/connect",
       { url, name, apiKey },
     ),
+
+  /** Checks and saves the Squash TM connection. */
+  squashConnect: (input: SquashConnectInput) => call<PublicSettings>("PUT", "squash", input),
+  /** Reads test cases (ids or links) without saving anything. */
+  squashPreview: (refs: string, opts: SquashImportOptions) => call<SquashPreview>("POST", "squash/preview", { refs, ...opts }),
+  squashImport: (items: { testCaseId: number; datasetId?: number }[], baseURL: string, opts: SquashImportOptions) =>
+    call<SquashImported>("POST", "squash/import", { items, baseURL, ...opts }),
 
   tests: () => call<TestSummary[]>("GET", "tests"),
   createTest: (name: string, baseURL?: string) => call<{ id: string }>("POST", "tests", { name, baseURL }),
