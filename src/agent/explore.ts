@@ -316,6 +316,19 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             emit({ type: "rejected", stepId: step.id, message: lastError, attempted: "done", decision: decisionIndex });
             continue;
           }
+          if (step.actions.length === 0) {
+            // Nothing recorded: the replay won't check this step at all. Fine when an earlier step
+            // already did it, but often the model just skipped it.
+            const n = trace.steps.indexOf(step) + 1;
+            emit({
+              type: "warning",
+              message:
+                `Step ${n} passed without any action: the model said it was already done` +
+                `${decision.reason ? ` (“${decision.reason}”)` : ""}. ` +
+                `Nothing was recorded for it, so the test won't check it. ` +
+                `If the step wasn't really done, reword it or add an assertion step.`,
+            });
+          }
           step.status = "passed";
           finished = true;
           break;

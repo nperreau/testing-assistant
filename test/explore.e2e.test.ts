@@ -220,6 +220,32 @@ steps:
     expect(r.trace.steps[1]!.actions).toHaveLength(1);
     expect(r.trace.status).toBe("complete");
   });
+
+  test("a step the model calls done without any action passes, with a warning", async () => {
+    const { y, d } = writeCase(
+      "no-action",
+      `name: No action
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /login
+  - Check that the login page is open
+`,
+      {
+        steps: {
+          s1: [{ action: "goto", url: "/login" }, { action: "done" }],
+          s2: [{ action: "done", reason: "the login page is already open" }],
+        },
+      },
+    );
+    const r = await run(y, d);
+    const warnings = r.events.filter((e) => e.type === "warning").map((e) => (e as { message: string }).message);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^Step 2 passed without any action: the model said it was already done \(“the login page is already open”\)/);
+    expect(r.trace.steps[1]!.status).toBe("passed");
+    // The warning comes right before the step's result.
+    const at = r.events.findIndex((e) => e.type === "warning");
+    expect(r.events[at + 1]).toMatchObject({ type: "step-finished", stepId: "s2" });
+  });
 });
 
 describe("snapshot budget", () => {
