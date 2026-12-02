@@ -18,6 +18,8 @@ export interface Draft {
   steps: string[];
   variables: DraftVariable[];
   onStepFailure: "stop" | "continue";
+  /** Browser sign-in: names of the variables holding the user name and password. */
+  httpAuth: { username: string; password: string } | null;
 }
 
 export function draftFromTest(t: TestDto): Draft {
@@ -27,6 +29,7 @@ export function draftFromTest(t: TestDto): Draft {
     steps: t.steps.length ? t.steps : [""],
     variables: t.variables.map((v) => ({ name: v.name, secret: v.secret, stored: v.value, hasValue: v.hasValue })),
     onStepFailure: t.onStepFailure,
+    httpAuth: t.httpAuth,
   };
 }
 
@@ -37,8 +40,12 @@ export function draftToSave(d: Draft): SaveTest {
     steps: d.steps,
     variables: d.variables.map((v) => ({ name: v.name, secret: v.secret, value: v.edit })),
     onStepFailure: d.onStepFailure,
+    httpAuth: d.httpAuth,
   };
 }
+
+/** Variables the browser sign-in gets when it's turned on, unless the test already has them. */
+const SIGN_IN_VARS = { username: "SITE_USERNAME", password: "SITE_PASSWORD" };
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
@@ -113,6 +120,19 @@ export function Editor({ draft, onChange, dirty, saving, error, advanced, settin
 
   const addVariable = (name = "") =>
     setVars((vars) => [...vars, { name, secret: /pass|secret|token|key/i.test(name), hasValue: false, edit: "" }]);
+
+  const setSignIn = (on: boolean) =>
+    onChange((d) => {
+      if (!on) return { ...d, httpAuth: null };
+      const vars = [...d.variables];
+      for (const [role, name] of Object.entries(SIGN_IN_VARS)) {
+        if (!vars.some((v) => v.name === name)) vars.push({ name, secret: role === "password", hasValue: false, edit: "" });
+      }
+      return { ...d, variables: vars, httpAuth: { ...SIGN_IN_VARS } };
+    });
+  const setSignInVar = (role: "username" | "password", name: string) =>
+    onChange((d) => (d.httpAuth ? { ...d, httpAuth: { ...d.httpAuth, [role]: name } } : d));
+  const varNames = draft.variables.map((v) => v.name).filter(Boolean);
 
   return (
     <section className="editor" aria-label="Test">
@@ -247,6 +267,38 @@ export function Editor({ draft, onChange, dirty, saving, error, advanced, settin
         <button className="btn ghost" onClick={() => addVariable()}>
           + Add variable
         </button>
+
+        <h3>Browser sign-in</h3>
+        <label className="check">
+          <input type="checkbox" checked={!!draft.httpAuth} onChange={(e) => setSignIn(e.target.checked)} />
+          <span>The site asks for a user name and password in a box of the browser, not in the page</span>
+        </label>
+        {draft.httpAuth && (
+          <>
+            <p className="muted small">
+              Company sites often do this (Windows sign-in). The browser fills that box with these variables, and sends them only to the site URL's
+              host. The user name may need the domain: <code>{"DOMAIN\\user"}</code>.
+            </p>
+            <div className="row">
+              {(["username", "password"] as const).map((role) => {
+                const value = draft.httpAuth![role];
+                return (
+                  <label key={role} className="field">
+                    <span>{role === "username" ? "User name" : "Password (a secret variable)"}</span>
+                    <select value={value} onChange={(e) => setSignInVar(role, e.target.value)}>
+                      {!varNames.includes(value) && <option value={value}>{value} (not under Variables)</option>}
+                      {varNames.map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })}
+            </div>
+          </>
+        )}
 
         <h3>When a step fails</h3>
         <div className="segmented" role="radiogroup">

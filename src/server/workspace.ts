@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
-import { placeholdersIn, TestFileSchema, type SquashLink } from "../testfile.ts";
+import { HttpAuthSchema, httpAuthProblem, placeholdersIn, TestFileSchema, type HttpAuth, type SquashLink } from "../testfile.ts";
 import type { ImportedTest } from "../squash/convert.ts";
 import { readEnvFile, writeEnvValue } from "./envfile.ts";
 
@@ -40,6 +40,8 @@ export interface TestDto {
   steps: string[];
   variables: VariableDto[];
   onStepFailure: "stop" | "continue";
+  /** Browser sign-in: the variables holding the user name and password. */
+  httpAuth: HttpAuth | null;
   /** Settings the UI doesn't edit (setup, useState, saveState), kept as they are. */
   advanced: string[];
   /** The Squash TM test case it was imported from. */
@@ -71,6 +73,7 @@ export const SaveTestSchema = z.object({
     }),
   ),
   onStepFailure: z.enum(["stop", "continue"]),
+  httpAuth: HttpAuthSchema.nullable().default(null),
 });
 export type SaveTest = z.infer<typeof SaveTestSchema>;
 
@@ -146,6 +149,7 @@ export class Workspace {
         return { name, secret, value: secret ? undefined : value, hasValue: value !== undefined && value !== "" };
       }),
       onStepFailure: (raw.settings as { onStepFailure?: "stop" | "continue" } | undefined)?.onStepFailure ?? "stop",
+      httpAuth: HttpAuthSchema.safeParse(raw.httpAuth).data ?? null,
       advanced: ["setup", "useState", "saveState"].filter((k) => raw[k] !== undefined),
       ...(raw.squash && typeof raw.squash === "object" ? { squash: raw.squash as SquashLink } : {}),
     };
@@ -211,6 +215,7 @@ export class Workspace {
       out.variables = Object.fromEntries(t.variables.map((v) => [v.name, v.secret ? { from: "env", secret: true } : { from: "env" }]));
     }
     if (t.onStepFailure !== "stop") out.settings = { onStepFailure: t.onStepFailure };
+    if (t.httpAuth) out.httpAuth = t.httpAuth;
     for (const k of ["setup", "useState", "saveState"]) if (raw[k] !== undefined) out[k] = raw[k];
     if (raw.squash !== undefined) out.squash = raw.squash;
     out.steps = t.steps;
@@ -218,6 +223,8 @@ export class Workspace {
 
     const check = TestFileSchema.safeParse(out);
     if (!check.success) throw new ValidationError(z.prettifyError(check.error));
+    const authProblem = httpAuthProblem(check.data);
+    if (authProblem) throw new ValidationError(authProblem);
     writeFileSync(this.testPath(id), stringifyYaml(out, { lineWidth: 0 }));
 
     for (const v of t.variables) {
@@ -260,15 +267,17 @@ export class Workspace {
     const oldVars = (raw.variables ?? {}) as Record<string, { secret?: boolean; env?: string }>;
 
     const out: Record<string, unknown> = { name: imp.name, baseURL: existing[0] ? raw.baseURL : baseURL };
-    if (imp.variables.length) {
-      out.variables = Object.fromEntries(
-        imp.variables.map((v) => {
-          const secret = oldVars[v.name]?.secret ?? v.secret;
-          return [v.name, secret ? { from: "env", secret: true } : { from: "env" }];
-        }),
-      );
-    }
-    for (const k of ["settings", "setup", "useState", "saveState"]) if (raw[k] !== undefined) out[k] = raw[k];
+    const vars: Record<string, unknown> = Object.fromEntries(
+      imp.variables.map((v) => {
+        const secret = oldVars[v.name]?.secret ?? v.secret;
+        return [v.name, secret ? { from: "env", secret: true } : { from: "env" }];
+      }),
+    );
+    // The browser sign-in's variables aren't in Squash TM: keep them.
+    const auth = HttpAuthSchema.safeParse(raw.httpAuth).data;
+    for (const name of auth ? [auth.username, auth.password] : []) if (oldVars[name] && !vars[name]) vars[name] = oldVars[name];
+    if (Object.keys(vars).length) out.variables = vars;
+    for (const k of ["settings", "httpAuth", "setup", "useState", "saveState"]) if (raw[k] !== undefined) out[k] = raw[k];
     out.squash = { url: squashUrl, testCaseId: imp.testCaseId, ...(imp.datasetId ? { datasetId: imp.datasetId } : {}) } satisfies SquashLink;
     out.steps = imp.steps;
 

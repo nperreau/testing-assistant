@@ -24,6 +24,21 @@ export const SetupRequestSchema = z.object({
 });
 export type SetupRequest = z.infer<typeof SetupRequestSchema>;
 
+export const HttpAuthSchema = z.object({
+  username: z.string().regex(VAR_NAME, "httpAuth.username: the name of a variable"),
+  password: z.string().regex(VAR_NAME, "httpAuth.password: the name of a secret variable"),
+});
+export type HttpAuth = z.infer<typeof HttpAuthSchema>;
+
+/** Playwright's httpCredentials for a context, sent only to the site's own origin. */
+export function httpCredentials(auth: HttpAuth | null | undefined, values: Record<string, string>, baseURL: string) {
+  if (!auth) return undefined;
+  const username = values[auth.username];
+  const password = values[auth.password];
+  if (username === undefined || password === undefined) throw new TestFileError(`browser sign-in: no value for ${username === undefined ? auth.username : auth.password}`);
+  return { username, password, origin: new URL(baseURL).origin };
+}
+
 export const SquashLinkSchema = z.object({
   url: z.string(),
   testCaseId: z.number().int().positive(),
@@ -48,6 +63,11 @@ export const TestFileSchema = z.object({
   settings: z.object({ onStepFailure: OnStepFailure.default("stop") }).prefault({}),
   saveState: z.string().optional(),
   useState: z.string().optional(),
+  /**
+   * The site asks for a user name and password in the browser's own box (HTTP / Windows sign-in),
+   * not in the page. Names of variables: `password` must be a secret one.
+   */
+  httpAuth: HttpAuthSchema.optional(),
   /** HTTP requests run before exploring and again before the replay, e.g. to reset test data. */
   setup: z.array(SetupRequestSchema).default([]),
   steps: z.array(z.string().min(1)).min(1),
@@ -130,6 +150,17 @@ export function substituteDeep<T>(value: T, values: Record<string, string>): T {
   return value;
 }
 
+/** What's wrong with the browser sign-in, if anything: its variables must exist, the password one secret. */
+export function httpAuthProblem(file: Pick<TestFile, "httpAuth" | "variables">): string | undefined {
+  const auth = file.httpAuth;
+  if (!auth) return undefined;
+  for (const name of [auth.username, auth.password]) {
+    if (!(name in file.variables)) return `browser sign-in uses ${name}, which is not declared under variables`;
+  }
+  if (!file.variables[auth.password]!.secret) return `browser sign-in password ${auth.password} must be a secret variable`;
+  return undefined;
+}
+
 export function loadTest(path: string, opts: LoadOptions = {}): LoadedTest {
   const abs = resolve(path);
   if (!existsSync(abs)) throw new TestFileError(`Test file not found: ${abs}`);
@@ -157,6 +188,9 @@ export function loadTest(path: string, opts: LoadOptions = {}): LoadedTest {
       }
     }
   }
+
+  const authProblem = httpAuthProblem(file);
+  if (authProblem) throw new TestFileError(`${abs}: ${authProblem}`);
 
   loadEnvFiles([dir, process.cwd()]);
   const { values, secrets } = resolveVariables(file.variables);

@@ -8,6 +8,7 @@ import type { Browser } from "playwright";
 import { execute, runSetup, shortError, type ExecContext } from "../browser/perform.ts";
 import { navigationWatcher, settle, DEFAULT_SETTLE, type SettleOptions } from "../browser/settle.ts";
 import type { Redactor } from "../redact.ts";
+import { httpCredentials } from "../testfile.ts";
 import type { Trace } from "./trace.schema.ts";
 
 export interface ReplayOptions {
@@ -32,7 +33,10 @@ export interface ReplayResult {
 
 export async function replay(trace: Trace, opts: ReplayOptions): Promise<ReplayResult> {
   const baseURL = opts.baseURL ?? trace.baseURL;
-  const context = await opts.browser.newContext({ storageState: opts.useStatePath });
+  const context = await opts.browser.newContext({
+    storageState: opts.useStatePath,
+    httpCredentials: httpCredentials(trace.preconditions.httpAuth, opts.values, baseURL),
+  });
   context.setDefaultTimeout(opts.actionTimeout ?? 5000);
   const page = await context.newPage();
   const ctx: ExecContext = { page, baseURL, values: opts.values, assertTimeout: opts.assertTimeout ?? 5000 };

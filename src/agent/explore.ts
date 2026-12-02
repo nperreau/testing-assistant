@@ -19,7 +19,7 @@ import { describe, isInIframe, renderSnapshotWithInfo, takeSnapshot, type Snapsh
 import { DecisionLog } from "../llm/log.ts";
 import { ModelError, type DecisionAttempt, type DecisionModel, type TokenUsage } from "../llm/types.ts";
 import { Redactor } from "../redact.ts";
-import { placeholdersIn, substitute, type LoadedTest } from "../testfile.ts";
+import { httpCredentials, placeholdersIn, substitute, type LoadedTest } from "../testfile.ts";
 import { toCode } from "../trace/locator.ts";
 import { replay } from "../trace/replay.ts";
 import type { Observed, Step, SuggestedAssertion, Target, Trace, TraceAction } from "../trace/trace.schema.ts";
@@ -218,7 +218,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     status: "incomplete",
     baseURL: test.file.baseURL,
     variables: Object.fromEntries(Object.keys(test.file.variables).map((k) => [k, { secret: test.secrets.has(k) }])),
-    preconditions: { useState: test.file.useState ?? null, setup: test.file.setup },
+    preconditions: { useState: test.file.useState ?? null, setup: test.file.setup, ...(test.file.httpAuth ? { httpAuth: test.file.httpAuth } : {}) },
     saveState: test.file.saveState ?? null,
     replay: null,
     meta: {
@@ -235,7 +235,10 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   emit({ type: "run-started", runId, name: test.file.name, model: model.id, browser: description, logPath });
 
   try {
-    const context = await browser.newContext({ storageState: test.useStatePath });
+    const context = await browser.newContext({
+      storageState: test.useStatePath,
+      httpCredentials: httpCredentials(test.file.httpAuth, test.values, test.file.baseURL),
+    });
     context.setDefaultTimeout(opts.actionTimeout ?? 5000);
     await runSetup(context, test.file.setup, test.file.baseURL, test.values);
     const page = await context.newPage();

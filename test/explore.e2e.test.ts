@@ -114,6 +114,42 @@ describe("explorer with the scripted model", () => {
   });
 });
 
+describe("browser sign-in", () => {
+  const yaml = `
+name: Intranet
+baseURL: http://127.0.0.1:3000
+variables:
+  SITE_USERNAME: { from: env }
+  SITE_PASSWORD: { from: env, secret: true }
+httpAuth: { username: SITE_USERNAME, password: SITE_PASSWORD }
+steps:
+  - Go to /intranet
+  - Check that it says "Signed in as alice"
+`;
+  const decisions = {
+    steps: {
+      s1: [{ action: "goto", url: "/intranet" }, { action: "done" }],
+      s2: [{ action: "assert", kind: "visible", expected: "Signed in as alice" }, { action: "done" }],
+    },
+  };
+
+  test("the browser answers the sign-in box, in the exploration and the replay, and the password stays out", async () => {
+    const { y, d } = writeCase("intranet", yaml, decisions);
+    writeFileSync(join(tmp, ".env"), "SITE_USERNAME=alice\nSITE_PASSWORD=hunter2\n");
+    const r = await run(y, d);
+    expect(r.trace.steps.map((s) => s.status)).toEqual(["passed", "passed"]);
+    expect(r.trace.preconditions.httpAuth).toEqual({ username: "SITE_USERNAME", password: "SITE_PASSWORD" });
+    expect(r.trace.replay).toEqual({ passed: true });
+    expect(JSON.stringify(r.trace) + JSON.stringify(r.events)).not.toContain("hunter2");
+  });
+
+  test("a password that isn't a secret variable is refused", () => {
+    const y = join(tmp, "intranet-plain.yaml");
+    writeFileSync(y, yaml.replace("SITE_PASSWORD: { from: env, secret: true }", "SITE_PASSWORD: { from: env }"));
+    expect(() => loadTest(y)).toThrow(/must be a secret variable/);
+  });
+});
+
 describe("failures", () => {
   const yaml = (onStepFailure: string) => `
 name: Failing

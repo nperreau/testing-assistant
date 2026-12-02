@@ -108,6 +108,16 @@ async function handle(req: IncomingMessage, res: ServerResponse, state: State) {
   const sid = session(req, state);
   const path = url.pathname;
 
+  // A page behind HTTP sign-in: the browser's own user name / password box, not a form.
+  if (req.method === "GET" && path === "/intranet") {
+    const [scheme, encoded] = (req.headers.authorization ?? "").split(" ");
+    const [user, pass] = Buffer.from(encoded ?? "", "base64").toString().split(":");
+    if (scheme !== "Basic" || user !== "alice" || pass !== FIXTURE_USER.password) {
+      return send(res, 401, "<h1>Sign-in required</h1>", { "www-authenticate": 'Basic realm="Intranet"' });
+    }
+    return send(res, 200, layout("Intranet", `<h1>Intranet</h1><p>Signed in as ${esc(user)}</p>`, false));
+  }
+
   if (req.method === "GET" && (path === "/" || path === "/login")) {
     return sid ? redirect(res, "/dashboard") : send(res, 200, loginPage());
   }

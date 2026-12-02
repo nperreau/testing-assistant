@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import { LocatorSchema } from "./locator.ts";
-import { SetupRequestSchema } from "../testfile.ts";
+import { HttpAuthSchema, SetupRequestSchema } from "../testfile.ts";
 
 export const FingerprintSchema = z.object({
   tag: z.string(),
@@ -75,7 +75,12 @@ export const TraceSchema = z.object({
   status: z.enum(["complete", "incomplete"]),
   baseURL: z.string(),
   variables: z.record(z.string(), z.object({ secret: z.boolean() })),
-  preconditions: z.object({ useState: z.string().nullable(), setup: z.array(SetupRequestSchema) }),
+  preconditions: z.object({
+    useState: z.string().nullable(),
+    setup: z.array(SetupRequestSchema),
+    /** Browser sign-in: names of the variables holding the user name and password. */
+    httpAuth: HttpAuthSchema.optional(),
+  }),
   saveState: z.string().nullable(),
   replay: z
     .object({ passed: z.boolean(), failedAction: z.string().optional(), error: z.string().optional() })
