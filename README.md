@@ -38,7 +38,7 @@ Squash TM doesn't know your site's address: give the site URL once. The test fil
 
 Options: `npm run explorer -- ui --workspace <dir> --port <n> --no-open` (`--fixture` starts the fixture site). The server only listens on `127.0.0.1` and every API call needs a per-session token embedded in the page.
 
-The browser is set in `explorer.config.yaml` (`channel: chrome` uses the installed Chrome). To use Playwright's bundled Chromium instead, run `npx playwright install chromium` and remove that line.
+The browser is set in `explorer.config.yaml` (`channel: chrome` uses the installed Chrome). To use Playwright's bundled Chromium instead, run `npx playwright install chromium` and remove that line. `channel: firefox` or `channel: webkit` uses Playwright's Firefox or WebKit (install it first with `npx playwright install firefox` / `webkit`); in the web UI this is Settings → Browser.
 
 ## Choosing the model
 

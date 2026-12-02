@@ -22,8 +22,8 @@ import { mkdirSync, readdirSync } from "node:fs";
 
 const USAGE = `Usage:
   explorer explore <test.yaml> <model> [--headed] [--out trace.json]
-                   [--on-step-failure stop|continue] [--base-url URL] [--channel chrome]
-  explorer replay  <trace.json> [--headed] [--base-url URL] [--channel chrome]
+                   [--on-step-failure stop|continue] [--base-url URL] [--channel chrome|msedge|firefox|webkit]
+  explorer replay  <trace.json> [--headed] [--base-url URL] [--channel chrome|msedge|firefox|webkit]
   explorer probe   <model>
   explorer bench   [--mode e2e|decisions] <models> [--cases a,b] [--runs N] [--prompts v1,v2]
                    [--require-reason true|false] [--out DIR]

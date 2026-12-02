@@ -181,6 +181,8 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
                 <option value="chrome">Google Chrome (installed)</option>
                 <option value="msedge">Microsoft Edge (installed)</option>
                 <option value="">Playwright's Chromium (npx playwright install chromium)</option>
+                <option value="firefox">Playwright's Firefox (npx playwright install firefox)</option>
+                <option value="webkit">Playwright's WebKit, Safari's engine (npx playwright install webkit)</option>
               </select>
             </label>
             <label className="check">

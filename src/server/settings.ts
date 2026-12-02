@@ -36,7 +36,7 @@ export const SettingsSchema = z.object({
   requireReason: z.boolean().default(false),
   maxActionsPerStep: z.number().int().min(1).max(30).default(8),
   headed: z.boolean().default(false),
-  /** Playwright channel: "chrome", "msedge", or "" for the bundled Chromium. */
+  /** Browser: "chrome", "msedge", "firefox", "webkit", or "" for the bundled Chromium. */
   channel: z.string().default("chrome"),
   /** Squash TM connection for importing test cases. The token or password is in secrets.env. */
   squash: z
