@@ -49,14 +49,27 @@ export class HttpError extends Error {
 /** The provider can't be used at all (unreachable, auth, unknown model, timeout). Stops the run. */
 export class ProviderError extends Error {}
 
+/** A piece of a reply as it arrives, when streaming. */
+export interface ChatDelta {
+  reasoning?: string;
+  content?: string;
+}
+export type OnDelta = (d: ChatDelta) => void;
+
 /** What the decision layer needs from any transport. */
 export interface ChatBackend {
-  chat(messages: ChatMessage[], responseFormat?: ResponseFormat): Promise<ChatReply>;
+  /**
+   * With `onDelta`, the reply is streamed and each piece reported as it arrives (when the server
+   * can stream); the returned reply is the same either way.
+   */
+  chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta): Promise<ChatReply>;
 }
 
 export class OpenAICompatibleBackend implements ChatBackend {
   /** Set once the server refused the reasoning switch; later requests go without it. */
   private reasoningRefused = false;
+  /** Set once the server refused to stream; later replies come whole. */
+  private streamingRefused = false;
 
   constructor(readonly opts: OpenAICompatibleOptions) {}
 
@@ -64,26 +77,49 @@ export class OpenAICompatibleBackend implements ChatBackend {
     return `${this.opts.endpoint.replace(/\/+$/, "")}/chat/completions`;
   }
 
-  async chat(messages: ChatMessage[], responseFormat?: ResponseFormat): Promise<ChatReply> {
+  async chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta): Promise<ChatReply> {
     const switchFields = this.opts.reasoning && !this.reasoningRefused ? openAiReasoningFields(this.opts.endpoint, this.opts.reasoning) : undefined;
+    const stream = onDelta && !this.streamingRefused ? onDelta : undefined;
     try {
-      return await this.send(messages, responseFormat, switchFields);
+      return await this.send(messages, responseFormat, switchFields, stream);
     } catch (e) {
-      if (!switchFields || !(e instanceof HttpError) || !refusesReasoning(e)) throw e;
-      this.reasoningRefused = true;
-      this.opts.onWarning?.(
-        `${this.opts.model} doesn't accept the reasoning switch (${e.body.slice(0, 160)}); running with the model's default instead`,
-      );
-      return this.send(messages, responseFormat, undefined);
+      if (!(e instanceof HttpError)) throw e;
+      if (switchFields && refusesReasoning(e)) {
+        this.reasoningRefused = true;
+        this.opts.onWarning?.(
+          `${this.opts.model} doesn't accept the reasoning switch (${e.body.slice(0, 160)}); running with the model's default instead`,
+        );
+        return this.chat(messages, responseFormat, onDelta);
+      }
+      if (stream && (e.status === 400 || e.status === 422) && /stream/i.test(e.body)) {
+        this.streamingRefused = true;
+        this.opts.onWarning?.(`${this.opts.endpoint} doesn't stream replies; each answer will show once it is complete`);
+        return this.chat(messages, responseFormat, onDelta);
+      }
+      throw e;
     }
   }
 
-  private async send(messages: ChatMessage[], responseFormat: ResponseFormat | undefined, switchFields: Record<string, unknown> | undefined): Promise<ChatReply> {
+  private timeoutError(): ProviderError {
+    return new ProviderError(
+      `${this.opts.model} at ${this.opts.endpoint} did not answer within ${this.opts.timeoutMs / 1000} s ` +
+        `(raise timeoutMs if the model is just slow)`,
+    );
+  }
+
+  private async send(
+    messages: ChatMessage[],
+    responseFormat: ResponseFormat | undefined,
+    switchFields: Record<string, unknown> | undefined,
+    onDelta: OnDelta | undefined,
+  ): Promise<ChatReply> {
     const body: Record<string, unknown> = {
       model: this.opts.model,
       messages,
       max_tokens: this.opts.maxTokens,
-      stream: false,
+      stream: !!onDelta,
+      // Without this, streamed replies carry no token counts.
+      ...(onDelta ? { stream_options: { include_usage: true } } : {}),
       ...switchFields,
       ...this.opts.extraBody,
     };
@@ -103,18 +139,20 @@ export class OpenAICompatibleBackend implements ChatBackend {
       });
     } catch (e) {
       const err = e as Error & { cause?: { code?: string } };
-      if (err.name === "TimeoutError") {
-        throw new ProviderError(
-          `${this.opts.model} at ${this.opts.endpoint} did not answer within ${this.opts.timeoutMs / 1000} s ` +
-            `(raise timeoutMs if the model is just slow)`,
-        );
-      }
+      if (err.name === "TimeoutError") throw this.timeoutError();
       throw new ProviderError(
         `cannot reach ${this.opts.endpoint} (${err.cause?.code ?? err.message}). Is the server running?`,
       );
     }
 
-    const text = await res.text();
+    // A server that ignores `stream` answers with plain JSON, handled below.
+    if (onDelta && res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream")) {
+      return this.readStream(res, onDelta);
+    }
+
+    const text = await res.text().catch((e: Error) => {
+      throw e.name === "TimeoutError" ? this.timeoutError() : e;
+    });
     if (res.status === 401 || res.status === 403) {
       throw new ProviderError(`${this.opts.endpoint} refused the credentials (HTTP ${res.status}). Check the API key.`);
     }
@@ -136,17 +174,89 @@ export class OpenAICompatibleBackend implements ChatBackend {
       throw new ProviderError(`${this.url} returned something that isn't JSON: ${text.slice(0, 200)}`);
     }
     const choice = data.choices?.[0];
-    const u = data.usage;
-    return {
-      content: choice?.message?.content ?? "",
-      reasoning: choice?.message?.reasoning_content || choice?.message?.reasoning || undefined,
-      truncated: choice?.finish_reason === "length",
-      usage:
-        u && (u.prompt_tokens !== undefined || u.completion_tokens !== undefined)
-          ? { promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens, reasoningTokens: u.completion_tokens_details?.reasoning_tokens }
-          : undefined,
-    };
+    return reply(
+      choice?.message?.content ?? "",
+      choice?.message?.reasoning_content || choice?.message?.reasoning || "",
+      choice?.finish_reason,
+      data.usage,
+    );
   }
+
+  /** Server-sent events: `data: {chunk}` lines, then `data: [DONE]`. Token counts come in the last chunk. */
+  private async readStream(res: Response, onDelta: OnDelta): Promise<ChatReply> {
+    let content = "";
+    let reasoning = "";
+    let finish: string | null | undefined;
+    let usage: OpenAiUsage | undefined;
+    try {
+      for await (const line of lines(res)) {
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (payload === "[DONE]") break;
+        let chunk: {
+          choices?: { delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null }; finish_reason?: string | null }[];
+          usage?: OpenAiUsage | null;
+          error?: { message?: string } | string;
+        };
+        try {
+          chunk = JSON.parse(payload);
+        } catch {
+          continue; // a keep-alive or a line we don't know
+        }
+        if (chunk.error) {
+          const message = typeof chunk.error === "string" ? chunk.error : (chunk.error.message ?? JSON.stringify(chunk.error));
+          throw new ProviderError(`${this.opts.endpoint} failed while answering: ${message.slice(0, 300)}`);
+        }
+        const choice = chunk.choices?.[0];
+        const r = choice?.delta?.reasoning_content || choice?.delta?.reasoning || "";
+        const c = choice?.delta?.content || "";
+        reasoning += r;
+        content += c;
+        if (r || c) onDelta({ ...(r ? { reasoning: r } : {}), ...(c ? { content: c } : {}) });
+        if (choice?.finish_reason) finish = choice.finish_reason;
+        if (chunk.usage) usage = chunk.usage;
+      }
+    } catch (e) {
+      if ((e as Error).name === "TimeoutError") throw this.timeoutError();
+      throw e;
+    }
+    return reply(content, reasoning, finish, usage);
+  }
+}
+
+interface OpenAiUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  completion_tokens_details?: { reasoning_tokens?: number };
+}
+
+function reply(content: string, reasoning: string, finish: string | null | undefined, u: OpenAiUsage | undefined): ChatReply {
+  return {
+    content,
+    reasoning: reasoning || undefined,
+    truncated: finish === "length",
+    usage:
+      u && (u.prompt_tokens !== undefined || u.completion_tokens !== undefined)
+        ? { promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens, reasoningTokens: u.completion_tokens_details?.reasoning_tokens }
+        : undefined,
+  };
+}
+
+/** A response body, line by line, as it arrives (SSE and NDJSON). */
+export async function* lines(res: Response): AsyncGenerator<string> {
+  if (!res.body) return;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for await (const bytes of res.body as unknown as AsyncIterable<Uint8Array>) {
+    buffer += decoder.decode(bytes, { stream: true });
+    let nl;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      yield buffer.slice(0, nl).replace(/\r$/, "");
+      buffer = buffer.slice(nl + 1);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer) yield buffer;
 }
 
 /**

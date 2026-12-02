@@ -26,6 +26,9 @@ import type { Observed, Step, SuggestedAssertion, Target, Trace, TraceAction } f
 import { DecisionSchema, ReasonedDecisionSchema, type ActingDecision } from "./actions.schema.ts";
 import { buildMessages, loadSystemPrompt, type PromptState } from "./prompt.ts";
 
+/** How often the reply being written is sent to the UI. */
+const LIVE_INTERVAL_MS = 200;
+
 export const TOOL_VERSION = "0.1.0";
 const PLAYWRIGHT_VERSION = (createRequire(import.meta.url)("playwright/package.json") as { version: string }).version;
 
@@ -37,6 +40,23 @@ export type ExploreEvent =
   | { type: "step-started"; stepId: string; text: string }
   /** The model is being asked for the next decision (`turn` counts within the step). */
   | { type: "deciding"; stepId: string; turn: number }
+  /**
+   * The reply being written, while it streams in (only with `streamReplies`), at most a few times a
+   * second. Live only: the UI server doesn't save these; "decided" has the final reply.
+   */
+  | {
+      type: "thinking";
+      stepId: string;
+      decision: number;
+      /** 0 for the first try, 1+ for retries after an invalid reply. */
+      attempt: number;
+      /** The reasoning so far (its last 20,000 characters). */
+      reasoning: string;
+      /** The answer so far. */
+      answer: string;
+      /** Pieces received so far: about one token each on local servers. */
+      tokens: number;
+    }
   /**
    * The model answered (or gave up after retries). `usage` is absent when the server reported no
    * token counts. Comes before the action / rejection it led to.
@@ -109,6 +129,8 @@ export interface ExploreOptions {
   settle?: SettleOptions;
   runsDir?: string;
   onEvent?: (e: ExploreEvent) => void;
+  /** Stream model replies and emit "thinking" events as they arrive (the UI's live view). */
+  streamReplies?: boolean;
   /** Use this id for the run (and its decision-log folder) instead of a generated one. */
   runId?: string;
   /** Stops the run before the next decision. Steps not reached stay "not-run". */
@@ -288,10 +310,28 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         stats.modelCalls++;
         let decision;
         try {
+          let lastLive = 0;
           const res = await model.decide({
             messages,
             schema: opts.requireReason ? ReasonedDecisionSchema : DecisionSchema,
             context: { stepId: step.id, stepText: step.text, snapshot: snap, input, page },
+            onProgress: opts.streamReplies
+              ? (p) => {
+                  // Every piece would be too many events: a few per second is enough to watch.
+                  const now = Date.now();
+                  if (now - lastLive < LIVE_INTERVAL_MS && p.tokens > 1) return;
+                  lastLive = now;
+                  emit({
+                    type: "thinking",
+                    stepId: step.id,
+                    decision: decisionIndex,
+                    attempt: p.attempt,
+                    reasoning: p.reasoning.slice(-20_000),
+                    answer: p.answer,
+                    tokens: p.tokens,
+                  });
+                }
+              : undefined,
           });
           decision = res.decision;
           log.write({

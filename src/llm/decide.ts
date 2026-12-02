@@ -18,6 +18,7 @@ import {
   type ChatMessage,
   type DecisionAttempt,
   type DecisionModel,
+  type DecisionProgress,
   type DecisionRequest,
   type DecisionResult,
   type Reasoning,
@@ -142,11 +143,16 @@ export class LlmDecisionModel implements DecisionModel {
   }
 
   async decide(req: DecisionRequest): Promise<DecisionResult> {
-    return this.decideWith(req.messages, req.schema);
+    return this.decideWith(req.messages, req.schema, req.onProgress);
   }
 
-  async decideWith(messages: ChatMessage[], schema: ZodType<Decision>): Promise<DecisionResult> {
-    const { value, ...rest } = await this.askJson(messages, schema, { name: "next_action", what: "action", retryHint: "for the next action" });
+  async decideWith(messages: ChatMessage[], schema: ZodType<Decision>, onProgress?: (p: DecisionProgress) => void): Promise<DecisionResult> {
+    const { value, ...rest } = await this.askJson(
+      messages,
+      schema,
+      { name: "next_action", what: "action", retryHint: "for the next action" },
+      onProgress,
+    );
     return { decision: value, ...rest };
   }
 
@@ -158,6 +164,8 @@ export class LlmDecisionModel implements DecisionModel {
     initial: ChatMessage[],
     schema: ZodType<T>,
     labels: { name: string; what: string; retryHint?: string },
+    /** With it, replies are streamed and reported as they arrive. */
+    onProgress?: (p: DecisionProgress) => void,
   ): Promise<{ value: T; attempts: DecisionAttempt[]; latencyMs: number; usage?: TokenUsage }> {
     const started = Date.now();
     const attempts: DecisionAttempt[] = [];
@@ -168,7 +176,18 @@ export class LlmDecisionModel implements DecisionModel {
     for (let attempt = 0; attempt <= this.maxRetries; ) {
       let reply;
       try {
-        reply = await this.backend.chat(messages, responseFormat(this.strategy, schema, labels.name));
+        const progress: DecisionProgress = { attempt, reasoning: "", answer: "", tokens: 0 };
+        reply = await this.backend.chat(
+          messages,
+          responseFormat(this.strategy, schema, labels.name),
+          onProgress &&
+            ((d) => {
+              progress.reasoning += d.reasoning ?? "";
+              progress.answer += d.content ?? "";
+              progress.tokens++;
+              onProgress({ ...progress });
+            }),
+        );
       } catch (e) {
         const next = STEP_DOWN[this.strategy];
         // Step down only when the server objects to the JSON format option, not to e.g. a prompt

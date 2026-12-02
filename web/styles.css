@@ -340,6 +340,18 @@ details.thought pre {
   padding: 8px 10px; background: var(--code-bg); color: var(--code); border-radius: 6px; font-size: 12px;
 }
 
+/* the reply while it is being written */
+.token-live { color: var(--accent); font-variant-numeric: tabular-nums; }
+.live-reply { display: flex; flex-direction: column; gap: 8px; border-style: dashed; }
+.live-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: blink 1.2s infinite; flex: none; }
+.live-thought {
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; margin: 0;
+  padding: 8px 10px; background: var(--code-bg); color: var(--muted); border-radius: 6px; font-size: 12px;
+}
+.live-answer { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 6px 8px; }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
+
 /* modal */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(10, 12, 16, .45); display: grid; place-items: center; z-index: 10; padding: 20px; }
 .modal { background: var(--panel); border-radius: 14px; width: min(560px, 100%); max-height: calc(100vh - 40px); display: flex; flex-direction: column; box-shadow: 0 20px 50px rgba(0, 0, 0, .25); border: 1px solid var(--border); }

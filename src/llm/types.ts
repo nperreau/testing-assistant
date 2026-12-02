@@ -30,6 +30,18 @@ export interface DecisionRequest {
     /** The live page. Only for reference models in tests and the benchmark; real models never get it. */
     page?: Page;
   };
+  /** Called as the reply streams in (models that can stream). */
+  onProgress?: (p: DecisionProgress) => void;
+}
+
+/** A reply being written: everything received so far for the current attempt. */
+export interface DecisionProgress {
+  /** 0 for the first try, 1+ for retries after an invalid reply. */
+  attempt: number;
+  reasoning: string;
+  answer: string;
+  /** Pieces received so far: about one token each on local servers. */
+  tokens: number;
 }
 
 export interface DecisionAttempt {

@@ -1,7 +1,8 @@
 /**
  * Runs explorations for the UI: one at a time (one browser, usually one local GPU).
  * Every event is kept in memory for live listeners and appended to the run's events.jsonl,
- * so a finished run's chat can be shown again later.
+ * so a finished run's chat can be shown again later. "thinking" (the reply being written) is the
+ * exception: it only goes to live listeners, and only the latest one is kept.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -29,6 +30,8 @@ interface ActiveRun {
   stepByStep: boolean;
   /** Set while paused between steps; calling it lets the run go on. */
   resume?: () => void;
+  /** The reply being written right now, for listeners that join mid-reply. */
+  thinking?: UiEvent;
 }
 
 export class Busy extends Error {}
@@ -92,8 +95,13 @@ export class RunManager {
 
     const push = (e: ExploreEvent | { type: "run-error"; message: string } | { type: "run-closed"; meta: RunMeta }) => {
       const ev = { ...e, ts: new Date().toISOString() } as UiEvent;
-      run.events.push(ev);
-      appendFileSync(join(dir, "events.jsonl"), JSON.stringify(ev) + "\n");
+      if (ev.type === "thinking") {
+        run.thinking = ev;
+      } else {
+        run.thinking = undefined;
+        run.events.push(ev);
+        appendFileSync(join(dir, "events.jsonl"), JSON.stringify(ev) + "\n");
+      }
       for (const l of run.listeners) l(ev);
       // Warnings raised while the model works (truncation, strategy step-down) go into the chat too.
       while (warnings.length) push({ type: "warning", message: warnings.shift()! });
@@ -115,6 +123,7 @@ export class RunManager {
           requireReason: model.requireReason ?? s.requireReason,
           runsDir: this.ws.runsDir(testId),
           onEvent: push,
+          streamReplies: true,
           pauseAfterStep: stepByStep ? () => this.pause(run) : undefined,
         });
         writeFileSync(join(dir, "trace.json"), JSON.stringify(result.trace, null, 2) + "\n");
@@ -185,6 +194,7 @@ export class RunManager {
     const a = this.active;
     if (a && a.meta.runId === runId && a.meta.testId === testId) {
       for (const e of a.events) listener(e);
+      if (a.thinking) listener(a.thinking);
       if (a.meta.status !== "running") {
         onEnd();
         return () => {};

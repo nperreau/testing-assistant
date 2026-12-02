@@ -7,7 +7,15 @@
  * API takes `options.num_ctx` per request.
  */
 import type { ChatMessage, Reasoning } from "../types.ts";
-import { HttpError, ProviderError, refusesReasoning, type ChatBackend, type ChatReply, type ResponseFormat } from "./openai-compatible.ts";
+import { HttpError, lines, ProviderError, refusesReasoning, type ChatBackend, type ChatReply, type OnDelta, type ResponseFormat } from "./openai-compatible.ts";
+
+interface OllamaChunk {
+  message?: { content?: string; thinking?: string };
+  prompt_eval_count?: number;
+  eval_count?: number;
+  done_reason?: string;
+  error?: string;
+}
 
 export interface OllamaOptions {
   /** Server root, e.g. http://localhost:11434 (a trailing /v1 or /api is tolerated). */
@@ -36,26 +44,30 @@ export class OllamaBackend implements ChatBackend {
     return `${this.opts.endpoint.replace(/\/+$/, "").replace(/\/(v1|api)$/, "")}/api/chat`;
   }
 
-  async chat(messages: ChatMessage[], responseFormat?: ResponseFormat): Promise<ChatReply> {
+  async chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta): Promise<ChatReply> {
     const think = this.opts.reasoning && !this.reasoningRefused ? this.opts.reasoning === "on" : undefined;
     try {
-      return await this.send(messages, responseFormat, think);
+      return await this.send(messages, responseFormat, think, onDelta);
     } catch (e) {
       if (think === undefined || !(e instanceof HttpError) || !refusesReasoning(e)) throw e;
       this.reasoningRefused = true;
       this.opts.onWarning?.(`${this.opts.model} can't switch reasoning ${this.opts.reasoning} (${errorText(e.body)}); running with the model's default instead`);
-      return this.send(messages, responseFormat, undefined);
+      return this.send(messages, responseFormat, undefined, onDelta);
     }
   }
 
-  private async send(messages: ChatMessage[], responseFormat: ResponseFormat | undefined, think: boolean | undefined): Promise<ChatReply> {
+  private timeoutError(): ProviderError {
+    return new ProviderError(`${this.opts.model} did not answer within ${this.opts.timeoutMs / 1000} s (raise timeoutMs if the model is just slow)`);
+  }
+
+  private async send(messages: ChatMessage[], responseFormat: ResponseFormat | undefined, think: boolean | undefined, onDelta?: OnDelta): Promise<ChatReply> {
     const options: Record<string, unknown> = {
       num_ctx: this.opts.contextLength,
       num_predict: this.opts.maxTokens,
       ...this.opts.extraOptions,
     };
     if (this.opts.temperature !== null) options.temperature = this.opts.temperature;
-    const body: Record<string, unknown> = { model: this.opts.model, messages, stream: false, options };
+    const body: Record<string, unknown> = { model: this.opts.model, messages, stream: !!onDelta, options };
     if (think !== undefined) body.think = think;
     if (responseFormat?.type === "json_schema") body.format = responseFormat.json_schema.schema;
     else if (responseFormat?.type === "json_object") body.format = "json";
@@ -70,24 +82,58 @@ export class OllamaBackend implements ChatBackend {
       });
     } catch (e) {
       const err = e as Error & { cause?: { code?: string } };
-      if (err.name === "TimeoutError") {
-        throw new ProviderError(`${this.opts.model} did not answer within ${this.opts.timeoutMs / 1000} s (raise timeoutMs if the model is just slow)`);
-      }
+      if (err.name === "TimeoutError") throw this.timeoutError();
       throw new ProviderError(`cannot reach Ollama at ${this.opts.endpoint} (${err.cause?.code ?? err.message}). Is it running?`);
     }
-    const text = await res.text();
+    if (onDelta && res.ok) return this.done(await this.readStream(res, onDelta));
+    const text = await res.text().catch((e: Error) => {
+      throw e.name === "TimeoutError" ? this.timeoutError() : e;
+    });
     if (res.status === 404) {
       throw new ProviderError(`Ollama has no model "${this.opts.model}" (${text.slice(0, 200)}). Pull it with: ollama pull ${this.opts.model}`);
     }
     if (res.status >= 500) throw new ProviderError(`Ollama failed: HTTP ${res.status}: ${text.slice(0, 300)}`);
     if (!res.ok) throw new HttpError(res.status, text);
 
-    let data: { message?: { content?: string; thinking?: string }; prompt_eval_count?: number; eval_count?: number; done_reason?: string };
+    let data: OllamaChunk;
     try {
       data = JSON.parse(text);
     } catch {
       throw new ProviderError(`${this.url} returned something that isn't JSON: ${text.slice(0, 200)}`);
     }
+    return this.done(data);
+  }
+
+  /** NDJSON: one object per token, then a last one with done: true and the counts. Merged into one. */
+  private async readStream(res: Response, onDelta: OnDelta): Promise<OllamaChunk> {
+    let content = "";
+    let thinking = "";
+    let last: OllamaChunk = {};
+    try {
+      for await (const line of lines(res)) {
+        if (!line.trim()) continue;
+        let chunk: OllamaChunk;
+        try {
+          chunk = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (chunk.error) throw new ProviderError(`Ollama failed while answering: ${chunk.error.slice(0, 300)}`);
+        const r = chunk.message?.thinking ?? "";
+        const c = chunk.message?.content ?? "";
+        thinking += r;
+        content += c;
+        if (r || c) onDelta({ ...(r ? { reasoning: r } : {}), ...(c ? { content: c } : {}) });
+        last = chunk;
+      }
+    } catch (e) {
+      if ((e as Error).name === "TimeoutError") throw this.timeoutError();
+      throw e;
+    }
+    return { ...last, message: { content, thinking } };
+  }
+
+  private done(data: OllamaChunk): ChatReply {
     // Ollama also cuts prompts at num_ctx without an error; a count at the limit means it did.
     if (!this.warnedFull && (data.prompt_eval_count ?? 0) >= this.opts.contextLength - 32) {
       this.warnedFull = true;

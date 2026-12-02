@@ -19,6 +19,7 @@ import { CHOICE_KEY, fromKey, keyOf, modelGroups, savedChoice } from "../models.
 type TraceAction = Trace["steps"][number]["actions"][number];
 type ActionEvent = Extract<UiEvent, { type: "action" }>;
 type DecidedEvent = Extract<UiEvent, { type: "decided" }>;
+type ThinkingEvent = Extract<UiEvent, { type: "thinking" }>;
 type PausedEvent = Extract<UiEvent, { type: "paused" }>;
 type Usage = NonNullable<DecidedEvent["usage"]>;
 
@@ -54,6 +55,8 @@ export function Chat(props: Props) {
   const [runs, setRuns] = useState<RunMeta[]>([]);
   const [runId, setRunId] = useState<string | null>(null);
   const [events, setEvents] = useState<UiEvent[]>([]);
+  /** The model's reply while it is being written (live only, never saved). */
+  const [thinking, setThinking] = useState<ThinkingEvent | null>(null);
   const [live, setLive] = useState(false);
   // The picked model stays picked across tests and reloads (falls back to the last model run).
   const [choice, setChoiceState] = useState<string>(() => savedChoice(settings));
@@ -93,14 +96,23 @@ export function Chat(props: Props) {
   // Stream the selected run's events.
   useEffect(() => {
     setEvents([]);
+    setThinking(null);
     if (!runId) return;
     setLive(true);
     stick.current = true;
     const stop = api.events(
       testId,
       runId,
-      (e) => setEvents((xs) => [...xs, e]),
-      () => setLive(false),
+      (e) => {
+        // The reply being written replaces itself; any other event means it is over.
+        if (e.type === "thinking") return setThinking(e);
+        setThinking(null);
+        setEvents((xs) => [...xs, e]);
+      },
+      () => {
+        setLive(false);
+        setThinking(null);
+      },
     );
     return () => {
       stop();
@@ -121,7 +133,7 @@ export function Chat(props: Props) {
   useLayoutEffect(() => {
     const el = listRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [events]);
+  }, [events, thinking]);
 
   // Pick a default model once the list arrives.
   const options = useMemo(() => modelGroups(models, settings), [models, settings]);
@@ -192,6 +204,11 @@ export function Chat(props: Props) {
                 {tokens.short}
               </span>
             )}
+            {meta && thinking && (
+              <span className="token-live" title="Tokens of the reply being written, counted as they arrive">
+                {tokens ? " + " : " · "}~{thinking.tokens.toLocaleString("en-US")} now
+              </span>
+            )}
           </span>
         </div>
         <div className="spacer" />
@@ -224,6 +241,7 @@ export function Chat(props: Props) {
         )}
         <Messages
           events={events}
+          thinking={thinking}
           reasoning={meta?.reasoning}
           allPassed={!!meta?.stepsTotal && meta.stepsPassed === meta.stepsTotal}
           live={live}
@@ -476,6 +494,8 @@ function PromptView({ entry }: { entry: DecisionLogEntry }) {
 
 interface MessagesProps {
   events: UiEvent[];
+  /** The reply being written, if the model is answering right now. */
+  thinking: ThinkingEvent | null;
   /** The run's reasoning switch, if it had one. */
   reasoning?: "on" | "off";
   /** The run is over and every step of the test passed. */
@@ -487,7 +507,7 @@ interface MessagesProps {
   onPrompt(n: number): void;
 }
 
-function Messages({ events, reasoning, allPassed, live, testId, runId, onImage, onPrompt }: MessagesProps) {
+function Messages({ events, thinking, reasoning, allPassed, live, testId, runId, onImage, onPrompt }: MessagesProps) {
   const out: React.ReactNode[] = [];
   // Model calls by decision index; each is shown once, with the action, retry or step result it led to.
   const decided = new Map<number, DecidedEvent>();
@@ -712,7 +732,9 @@ function Messages({ events, reasoning, allPassed, live, testId, runId, onImage, 
     }
   });
 
-  if (live && last && (last.type === "deciding" || last.type === "step-started" || last.type === "run-started" || last.type === "resumed")) {
+  if (live && thinking && last?.type === "deciding") {
+    out.push(<LiveReply key="live" t={thinking} />);
+  } else if (live && last && (last.type === "deciding" || last.type === "step-started" || last.type === "run-started" || last.type === "resumed")) {
     out.push(
       <div key="typing" className="bubble assistant typing" aria-label="The model is thinking">
         <span />
@@ -865,6 +887,46 @@ function TokenChip({ usage }: { usage?: Usage }) {
     <span className="chip tokens" title={title}>
       {p === undefined ? "?" : short(p)} → {c === undefined ? "?" : short(c)} tokens
     </span>
+  );
+}
+
+/** The model's reply while it streams in: its reasoning, then the answer, with a running token count. */
+function LiveReply({ t }: { t: ThinkingEvent }) {
+  const thoughtRef = useRef<HTMLPreElement>(null);
+  // Follow the newest reasoning, unless the user scrolled up inside it to read.
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const el = thoughtRef.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [t.reasoning]);
+  const phase = t.answer ? "Writing the answer" : t.reasoning ? "Reasoning" : "Thinking";
+  return (
+    <div className="bubble assistant live-reply" aria-busy="true">
+      <div className="live-head">
+        <span className="live-dot" aria-hidden="true" />
+        <span>
+          {t.reasoning && !t.answer && <span aria-hidden="true">🧠 </span>}
+          {phase}…
+        </span>
+        <span className="chip tokens" title="Pieces received so far: about one token each on local servers">
+          ~{num(t.tokens)} tokens
+        </span>
+        {t.attempt > 0 && <span className="chip warn">retry {t.attempt}</span>}
+      </div>
+      {t.reasoning && (
+        <pre
+          ref={thoughtRef}
+          className="live-thought"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          }}
+        >
+          {t.reasoning}
+        </pre>
+      )}
+      {t.answer && <code className="live-answer">{t.answer}</code>}
+    </div>
   );
 }
 

@@ -10,12 +10,12 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { startSite, type RunningSite } from "../bench/site/server.ts";
 import { DecisionSchema } from "../src/agent/actions.schema.ts";
-import { explore } from "../src/agent/explore.ts";
+import { explore, type ExploreEvent } from "../src/agent/explore.ts";
 import { ConfigError, ConfigSchema, createModel, loadConfig } from "../src/config.ts";
 import { openAiReasoningFields, OpenAICompatibleBackend, ProviderError } from "../src/llm/backends/openai-compatible.ts";
 import { LlmDecisionModel } from "../src/llm/decide.ts";
 import { extractJson, JsonExtractError } from "../src/llm/json.ts";
-import { ModelError, type ChatMessage } from "../src/llm/types.ts";
+import { ModelError, type ChatMessage, type DecisionProgress } from "../src/llm/types.ts";
 import { loadTest } from "../src/testfile.ts";
 
 // ---------- fake server ----------
@@ -25,7 +25,7 @@ interface Req {
   headers: Record<string, string | string[] | undefined>;
   body: { model: string; messages: ChatMessage[]; response_format?: { type: string }; temperature?: number };
 }
-type Handler = (req: Req) => { status?: number; content?: string; raw?: string };
+type Handler = (req: Req) => { status?: number; content?: string; raw?: string; type?: string };
 
 let server: Server;
 let endpoint: string;
@@ -40,7 +40,7 @@ beforeAll(async () => {
       const r: Req = { path: req.url ?? "", headers: req.headers, body: JSON.parse(data) };
       requests.push(r);
       const out = handler(r);
-      res.writeHead(out.status ?? 200, { "content-type": "application/json" });
+      res.writeHead(out.status ?? 200, { "content-type": out.type ?? "application/json" });
       res.end(
         out.raw ??
           (r.path === "/api/chat"
@@ -327,6 +327,108 @@ describe("token usage and reasoning", () => {
   });
 });
 
+// ---------- streamed replies (the chat's live view) ----------
+
+/** An OpenAI-style SSE body: reasoning then answer, one piece per token, counts in a last chunk. */
+function sse(answer: string[], reasoning: string[] = [], usage = { prompt_tokens: 100, completion_tokens: 10 }): { raw: string; type: string } {
+  const chunk = (delta: object, finish: string | null = null) =>
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+  return {
+    type: "text/event-stream",
+    raw:
+      reasoning.map((r) => chunk({ reasoning_content: r })).join("") +
+      answer.map((c) => chunk({ content: c })).join("") +
+      chunk({}, "stop") +
+      `data: ${JSON.stringify({ choices: [], usage })}\n\n` +
+      "data: [DONE]\n\n",
+  };
+}
+
+describe("streamed replies", () => {
+  const streaming = (onWarning?: (m: string) => void) =>
+    new LlmDecisionModel(
+      "fake",
+      new OpenAICompatibleBackend({ endpoint, model: "fake-7b", temperature: 0, maxTokens: 256, timeoutMs: 5000, onWarning }),
+      { strategy: "prompt-only", onWarning },
+    );
+
+  test("OpenAI-compatible: progress as pieces arrive, same final reply, counts from the last chunk", async () => {
+    handler = () => sse(['{"action":', '"done"}'], ["The step ", "is done."], { prompt_tokens: 300, completion_tokens: 6 });
+    const seen: DecisionProgress[] = [];
+    const res = await streaming().decideWith(messages, DecisionSchema, (p) => seen.push(p));
+    expect(res.decision).toEqual({ action: "done" });
+    expect(res.attempts[0]!.reasoning).toBe("The step is done.");
+    expect(res.usage).toEqual({ promptTokens: 300, completionTokens: 6 });
+    expect(seen.map((p) => [p.reasoning, p.answer, p.tokens])).toEqual([
+      ["The step ", "", 1],
+      ["The step is done.", "", 2],
+      ["The step is done.", '{"action":', 3],
+      ["The step is done.", '{"action":"done"}', 4],
+    ]);
+    expect(requests[0]!.body).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+  });
+
+  test("no streaming without a listener", async () => {
+    handler = () => ({ content: '{"action":"done"}' });
+    await streaming().decideWith(messages, DecisionSchema);
+    expect(requests[0]!.body).toMatchObject({ stream: false });
+    expect(requests[0]!.body).not.toHaveProperty("stream_options");
+  });
+
+  test("a server that ignores `stream` and answers whole still works", async () => {
+    handler = () => ({ content: '{"action":"done"}' });
+    const seen: DecisionProgress[] = [];
+    const res = await streaming().decideWith(messages, DecisionSchema, (p) => seen.push(p));
+    expect(res.decision).toEqual({ action: "done" });
+    expect(res.usage).toEqual({ promptTokens: 100, completionTokens: 10 });
+    expect(seen).toEqual([]);
+  });
+
+  test("a server that refuses to stream: one warning, then whole replies", async () => {
+    const warnings: string[] = [];
+    handler = (r) =>
+      (r.body as unknown as { stream?: boolean }).stream
+        ? { status: 400, raw: '{"error":"stream_options is not supported"}' }
+        : { content: '{"action":"done"}' };
+    const m = streaming((w) => warnings.push(w));
+    await m.decideWith(messages, DecisionSchema, () => {});
+    await m.decideWith(messages, DecisionSchema, () => {});
+    expect(requests.map((r) => (r.body as unknown as { stream?: boolean }).stream)).toEqual([true, false, false]);
+    expect(warnings).toEqual([expect.stringMatching(/doesn't stream replies/)]);
+  });
+
+  test("a retry starts its progress over", async () => {
+    let n = 0;
+    handler = () => (n++ === 0 ? sse(["not json"]) : sse(['{"action":"done"}']));
+    const seen: DecisionProgress[] = [];
+    await streaming().decideWith(messages, DecisionSchema, (p) => seen.push(p));
+    expect(seen.map((p) => [p.attempt, p.answer])).toEqual([
+      [0, "not json"],
+      [1, '{"action":"done"}'],
+    ]);
+  });
+
+  test("Ollama: NDJSON pieces, thinking included, counts from the last line", async () => {
+    const line = (o: object) => JSON.stringify({ model: "x", ...o }) + "\n";
+    handler = () => ({
+      type: "application/x-ndjson",
+      raw:
+        line({ message: { role: "assistant", content: "", thinking: "Done " }, done: false }) +
+        line({ message: { role: "assistant", content: "", thinking: "already." }, done: false }) +
+        line({ message: { role: "assistant", content: '{"action":"done"}' }, done: false }) +
+        line({ message: { role: "assistant", content: "" }, done: true, done_reason: "stop", prompt_eval_count: 80, eval_count: 7 }),
+    });
+    const m = createModel({ provider: "ollama", model: "x", endpoint, json: "prompt-only" }, ConfigSchema.parse({})) as LlmDecisionModel;
+    const seen: DecisionProgress[] = [];
+    const res = await m.decideWith(messages, DecisionSchema, (p) => seen.push(p));
+    expect(res.decision).toEqual({ action: "done" });
+    expect(res.attempts[0]!.reasoning).toBe("Done already.");
+    expect(res.usage).toEqual({ promptTokens: 80, completionTokens: 7 });
+    expect(seen.at(-1)).toMatchObject({ reasoning: "Done already.", answer: '{"action":"done"}', tokens: 3 });
+    expect((requests[0]!.body as unknown as { stream: boolean }).stream).toBe(true);
+  });
+});
+
 // ---------- model selection (what the CLI flags map to) ----------
 
 describe("createModel", () => {
@@ -418,5 +520,40 @@ describe("explore through an OpenAI-compatible server", () => {
     expect(wire).toContain("{{PASSWORD}}");
     expect(wire).not.toContain("hunter2");
     expect(wire).not.toContain("alice@example.com");
+  });
+
+  test("with streamReplies, each reply is shown while written: thinking events before its decided", async () => {
+    // The same fake model, streamed: a short reasoning, then the answer in two pieces.
+    handler = (r) => {
+      const { content } = fakeModel(r) as { content: string };
+      const cut = Math.floor(content.length / 2);
+      return sse([content.slice(0, cut), content.slice(cut)], ["Looking at the page."]);
+    };
+    const t = loadTest(join(import.meta.dirname, "..", "bench", "cases", "login.yaml"), {
+      baseURL: site.url,
+      saveStatePath: join(mkdtempSync(join(tmpdir(), "explorer-llm-")), "state.json"),
+    });
+    const m = createModel({ provider: "openai-compatible", endpoint, model: "fake-7b", json: "prompt-only" }, ConfigSchema.parse({}));
+    const events: ExploreEvent[] = [];
+    const r = await explore({
+      test: t,
+      model: m,
+      channel: loadConfig().browser.channel,
+      runsDir: join(tmpdir(), "explorer-llm-runs"),
+      streamReplies: true,
+      onEvent: (e) => events.push(e),
+    });
+    expect(r.trace.status).toBe("complete");
+    expect(requests.every((q) => (q.body as unknown as { stream: boolean }).stream)).toBe(true);
+    const decided = events.filter((e) => e.type === "decided");
+    expect(decided).toHaveLength(r.stats.modelCalls);
+    for (const d of decided) {
+      const i = events.indexOf(d);
+      const live = events.slice(0, i).filter((e) => e.type === "thinking" && e.decision === d.decision);
+      // The first piece is always shown; the rest only every 200 ms, so at least one per reply.
+      expect(live.length).toBeGreaterThanOrEqual(1);
+      expect(live[0]).toMatchObject({ reasoning: "Looking at the page.", answer: "", tokens: 1, attempt: 0 });
+    }
+    expect(r.stats.promptTokens).toBe(100 * r.stats.modelCalls);
   });
 });
