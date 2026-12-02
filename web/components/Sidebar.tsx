@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RunMeta, TestSummary } from "../api.ts";
 import { timeAgo } from "../describe.ts";
 
@@ -9,6 +9,10 @@ interface Props {
   workspace: string;
   onSelect(id: string): void;
   onCreate(name: string): void;
+  /** Resolves false when the rename failed (the input stays open). */
+  onRename(id: string, name: string): Promise<boolean>;
+  onDuplicate(id: string): void;
+  onDelete(id: string): void;
   onSettings(): void;
 }
 
@@ -23,7 +27,163 @@ export function statusDot(meta?: RunMeta | null, running?: boolean) {
   return <span className={`dot ${cls}`} title={title} />;
 }
 
-export function Sidebar({ tests, selected, activeRun, workspace, onSelect, onCreate, onSettings }: Props) {
+interface RowProps {
+  test: TestSummary;
+  selected: boolean;
+  running: boolean;
+  onSelect(): void;
+  onRename(name: string): Promise<boolean>;
+  onDuplicate(): void;
+  onDelete(): void;
+}
+
+/** One test in the list: click to open, ⋮ for Rename / Duplicate / Delete. */
+function TestRow({ test, selected, running, onSelect, onRename, onDuplicate, onDelete }: RowProps) {
+  const [menuAt, setMenuAt] = useState<{ top: number; left: number } | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const done = useRef(false);
+
+  const closeMenu = (refocus = false) => {
+    setMenuAt(null);
+    if (refocus) moreRef.current?.focus();
+  };
+
+  const openMenu = () => {
+    const r = moreRef.current!.getBoundingClientRect();
+    // Fixed position so the list's scrolling can't clip it; flip up near the bottom of the window.
+    const height = 124;
+    const top = r.bottom + 4 + height > window.innerHeight ? r.top - 4 - height : r.bottom + 4;
+    setMenuAt({ top, left: Math.max(8, r.right - 168) });
+  };
+
+  useEffect(() => {
+    if (!menuAt) return;
+    menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+    const away = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node) && !moreRef.current?.contains(e.target as Node)) closeMenu();
+    };
+    const close = () => closeMenu();
+    document.addEventListener("mousedown", away);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    document.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+      document.removeEventListener("scroll", close, true);
+    };
+  }, [menuAt]);
+
+  const menuKeys = (e: React.KeyboardEvent) => {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu(true);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      items[e.key === "Home" ? 0 : items.length - 1]?.focus();
+    }
+  };
+
+  const pick = (action: () => void) => () => {
+    closeMenu();
+    action();
+  };
+
+  const startRename = () => {
+    done.current = false;
+    setRenaming(test.name);
+  };
+
+  const finishRename = async (save: boolean) => {
+    if (done.current || renaming === null) return;
+    done.current = true;
+    const n = renaming.trim();
+    if (save && n && n !== test.name && !(await onRename(n))) {
+      done.current = false; // keep editing after an error
+      return;
+    }
+    setRenaming(null);
+  };
+
+  if (renaming !== null) {
+    return (
+      <div className={`test-item renaming ${selected ? "selected" : ""}`}>
+        {statusDot(test.lastRun, running)}
+        <input
+          className="rename-input"
+          autoFocus
+          aria-label={`New name for ${test.name}`}
+          value={renaming}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setRenaming(e.target.value)}
+          onBlur={() => void finishRename(true)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void finishRename(true);
+            if (e.key === "Escape") void finishRename(false);
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className={`test-row ${selected ? "selected" : ""} ${menuAt ? "menu-open" : ""}`}>
+      <button
+        className={`test-item ${selected ? "selected" : ""}`}
+        onClick={onSelect}
+        onDoubleClick={startRename}
+        aria-label={test.name}
+        aria-current={selected ? "page" : undefined}
+      >
+        {statusDot(test.lastRun, running)}
+        <span className="test-name">{test.name}</span>
+        <span className="muted small steps">
+          {test.steps} {test.steps === 1 ? "step" : "steps"}
+        </span>
+      </button>
+      <button
+        ref={moreRef}
+        className="icon more"
+        aria-label={`More actions for ${test.name}`}
+        aria-haspopup="menu"
+        aria-expanded={!!menuAt}
+        title="More actions"
+        onClick={() => (menuAt ? closeMenu() : openMenu())}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="5" r="1.8" fill="currentColor" />
+          <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+          <circle cx="12" cy="19" r="1.8" fill="currentColor" />
+        </svg>
+      </button>
+      {menuAt && (
+        <div ref={menuRef} className="menu" role="menu" aria-label={`Actions for ${test.name}`} style={menuAt} onKeyDown={menuKeys}>
+          <button role="menuitem" onClick={pick(startRename)}>
+            Rename
+          </button>
+          <button role="menuitem" onClick={pick(onDuplicate)}>
+            Duplicate
+          </button>
+          <div className="menu-sep" role="separator" />
+          <button role="menuitem" className="danger" onClick={pick(onDelete)}>
+            Delete…
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function Sidebar({ tests, selected, activeRun, workspace, onSelect, onCreate, onRename, onDuplicate, onDelete, onSettings }: Props) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
 
@@ -70,17 +230,16 @@ export function Sidebar({ tests, selected, activeRun, workspace, onSelect, onCre
       <nav className="test-list" aria-label="Tests">
         {tests.length === 0 && <p className="muted small pad">No tests in this workspace yet.</p>}
         {tests.map((t) => (
-          <button
+          <TestRow
             key={t.id}
-            className={`test-item ${t.id === selected ? "selected" : ""}`}
-            onClick={() => onSelect(t.id)}
-            aria-label={t.name}
-            aria-current={t.id === selected ? "page" : undefined}
-          >
-            {statusDot(t.lastRun, activeRun?.testId === t.id)}
-            <span className="test-name">{t.name}</span>
-            <span className="muted small">{t.steps} {t.steps === 1 ? "step" : "steps"}</span>
-          </button>
+            test={t}
+            selected={t.id === selected}
+            running={activeRun?.testId === t.id}
+            onSelect={() => onSelect(t.id)}
+            onRename={(n) => onRename(t.id, n)}
+            onDuplicate={() => onDuplicate(t.id)}
+            onDelete={() => onDelete(t.id)}
+          />
         ))}
       </nav>
 

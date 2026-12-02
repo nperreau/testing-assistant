@@ -106,13 +106,39 @@ function App() {
     }
   };
 
-  const remove = async () => {
-    if (!selected || !test) return;
-    if (!window.confirm(`Delete the test "${test.name}"? Its file is removed; past runs stay on disk.`)) return;
+  const remove = async (id: string) => {
+    const name = state?.tests.find((t) => t.id === id)?.name ?? id;
+    if (!window.confirm(`Delete the test "${name}"? Its file is removed; past runs stay on disk.`)) return;
     try {
-      await api.deleteTest(selected);
+      await api.deleteTest(id);
       const s = await refresh();
-      setSelected(s.tests[0]?.id ?? null);
+      if (id === selected) setSelected(s.tests[0]?.id ?? null);
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const rename = async (id: string, name: string): Promise<boolean> => {
+    try {
+      await api.renameTest(id, name);
+      // Keep any other unsaved edits to the open test; only its name changes.
+      if (id === selected) {
+        setTest((t) => (t ? { ...t, name } : t));
+        setDraft((d) => (d ? { ...d, name } : d));
+      }
+      await refresh();
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  };
+
+  const duplicate = async (id: string) => {
+    try {
+      const { id: copy } = await api.duplicateTest(id);
+      await refresh();
+      if (confirmLeave()) setSelected(copy);
     } catch (e) {
       fail(e);
     }
@@ -151,6 +177,9 @@ function App() {
         workspace={state.workspace}
         onSelect={select}
         onCreate={create}
+        onRename={rename}
+        onDuplicate={(id) => void duplicate(id)}
+        onDelete={(id) => void remove(id)}
         onSettings={() => setSettingsOpen(true)}
       />
       {test && draft ? (
@@ -165,7 +194,7 @@ function App() {
             settings={state.settings}
             models={models}
             onSave={() => void save()}
-            onDelete={() => void remove()}
+            onDelete={() => void remove(test.id)}
           />
           <Chat
             key={test.id}

@@ -4,7 +4,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
 import { placeholdersIn, TestFileSchema } from "../testfile.ts";
 import { readEnvFile, writeEnvValue } from "./envfile.ts";
@@ -127,11 +127,46 @@ export class Workspace {
 
   /** Creates a new test with a starter step; returns its id. */
   create(name: string, baseURL = "http://127.0.0.1:3000"): string {
+    const id = this.freeId(name);
+    writeFileSync(join(this.dir, `${id}.yaml`), stringifyYaml({ name, baseURL, steps: ["Go to /"] }));
+    return id;
+  }
+
+  /** A file id made from the name that no test uses yet. */
+  private freeId(name: string): string {
     const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "test";
     let id = base;
     for (let i = 2; existsSync(join(this.dir, `${id}.yaml`)); i++) id = `${base}-${i}`;
-    writeFileSync(join(this.dir, `${id}.yaml`), stringifyYaml({ name, baseURL, steps: ["Go to /"] }));
     return id;
+  }
+
+  /** Reads a test file keeping its comments and layout, so a small change leaves the rest as written. */
+  private doc(id: string) {
+    const p = this.testPath(id);
+    if (!existsSync(p)) throw new NotFound(`no test "${id}"`);
+    return parseDocument(readFileSync(p, "utf8"));
+  }
+
+  /** Changes the test's display name. The file (and its past runs) keep their id. */
+  rename(id: string, name: string) {
+    const n = name.trim();
+    if (!n) throw new ValidationError("give the test a name");
+    const doc = this.doc(id);
+    doc.set("name", n);
+    writeFileSync(this.testPath(id), doc.toString({ lineWidth: 0 }));
+  }
+
+  /** Copies a test to a new file named "<name> copy" (runs aren't copied); returns the new id. */
+  duplicate(id: string): string {
+    const doc = this.doc(id);
+    const taken = new Set(this.list().map((t) => t.name));
+    const base = `${String(doc.get("name") ?? id)} copy`;
+    let name = base;
+    for (let i = 2; taken.has(name); i++) name = `${base} ${i}`;
+    doc.set("name", name);
+    const copy = this.freeId(name);
+    writeFileSync(join(this.dir, `${copy}.yaml`), doc.toString({ lineWidth: 0 }));
+    return copy;
   }
 
   save(id: string, input: unknown): TestDto {

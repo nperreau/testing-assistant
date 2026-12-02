@@ -171,6 +171,34 @@ textarea { resize: none; width: 100%; overflow: hidden; field-sizing: content; m
 .test-item.selected { background: var(--accent-soft); }
 .test-item.selected .test-name { color: var(--accent); font-weight: 550; }
 .test-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.test-row { position: relative; display: flex; flex-direction: column; }
+.test-row:hover .test-item:not(.selected) { background: var(--panel-2); }
+.test-row .more {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; opacity: 0;
+}
+.test-row:hover .more, .test-row:focus-within .more, .test-row.menu-open .more { opacity: 1; }
+/* The ⋮ button sits where the step count is, so the count steps aside while it shows. */
+.test-row:hover .steps, .test-row:focus-within .steps, .test-row.menu-open .steps { visibility: hidden; }
+.test-row.menu-open .more { background: var(--panel-2); color: var(--text); }
+.test-row.selected .more:hover, .test-row.selected.menu-open .more { background: var(--panel); }
+@media (hover: none) { .test-row .more { opacity: 1; } .test-row .steps { visibility: hidden; } }
+.test-item.renaming { cursor: default; padding: 4px 6px 4px 10px; grid-template-columns: auto 1fr; }
+.rename-input { width: 100%; padding: 4px 8px; }
+.menu {
+  position: fixed; z-index: 50; width: 168px; padding: 4px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.14), 0 2px 6px rgba(16, 24, 40, 0.08);
+  display: flex; flex-direction: column;
+}
+.menu [role="menuitem"] {
+  border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px;
+  text-align: left; padding: 7px 10px; border-radius: 6px; cursor: pointer;
+}
+.menu [role="menuitem"]:hover, .menu [role="menuitem"]:focus-visible { background: var(--panel-2); outline: none; }
+.menu [role="menuitem"].danger { color: var(--bad); }
+.menu [role="menuitem"].danger:hover, .menu [role="menuitem"].danger:focus-visible { background: var(--bad-soft); }
+.menu-sep { height: 1px; background: var(--border); margin: 4px 2px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--border); }
 .dot.ok { background: var(--ok); }
 .dot.bad { background: var(--bad); }

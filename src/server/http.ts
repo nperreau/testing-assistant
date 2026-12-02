@@ -195,11 +195,17 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       if (b && !c) {
         if (method === "GET") return json(res, 200, ws.get(b));
         if (method === "PUT") return json(res, 200, ws.save(b, await readJson(req)));
+        if (method === "PATCH") {
+          const body = (await readJson(req)) as { name?: string };
+          ws.rename(b, body.name ?? "");
+          return json(res, 200, { ok: true });
+        }
         if (method === "DELETE") {
           ws.delete(b);
           return json(res, 200, { ok: true });
         }
       }
+      if (b && c === "duplicate" && !d && method === "POST") return json(res, 201, { id: ws.duplicate(b) });
       if (b && c === "runs") {
         if (!d && method === "GET") return json(res, 200, ws.runs(b));
         if (!d && method === "POST") {

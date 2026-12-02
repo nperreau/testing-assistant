@@ -58,6 +58,8 @@ export const api = {
   test: (id: string) => call<TestDto>("GET", `tests/${t(id)}`),
   saveTest: (id: string, body: SaveTest) => call<TestDto>("PUT", `tests/${t(id)}`, body),
   deleteTest: (id: string) => call<{ ok: true }>("DELETE", `tests/${t(id)}`),
+  renameTest: (id: string, name: string) => call<{ ok: true }>("PATCH", `tests/${t(id)}`, { name }),
+  duplicateTest: (id: string) => call<{ id: string }>("POST", `tests/${t(id)}/duplicate`),
 
   runs: (testId: string) => call<RunMeta[]>("GET", `tests/${t(testId)}/runs`),
   startRun: (testId: string, choice: ModelChoice, headed: boolean) =>
