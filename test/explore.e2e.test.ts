@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { startSite, type RunningSite } from "../bench/site/server.ts";
 import { explore, type ExploreEvent } from "../src/agent/explore.ts";
 import { launchBrowser } from "../src/browser/launch.ts";
+import { synthesizeTarget } from "../src/browser/locators.ts";
 import { refLocator } from "../src/browser/refs.ts";
 import { renderSnapshot, takeSnapshot } from "../src/browser/snapshot.ts";
 import { Redactor } from "../src/redact.ts";
@@ -237,6 +238,47 @@ describe("aria-ref selector (not in Playwright's typed API)", () => {
       out = renderSnapshot(await takeSnapshot(page, new Redactor()), { compact: true, maxTokens: 10_000 });
       expect(out).toContain("[modal]");
       expect(out).not.toContain('button "Behind"');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("modal detection: a dialog whose page is made inert / aria-hidden (OOUI, Wikipedia) is modal", async () => {
+    const { browser } = await launchBrowser({ channel });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`<header inert aria-hidden="true"><a href="#">Edit</a></header>
+        <main inert aria-hidden="true"><button>Behind</button></main>
+        <div class="windows"><div role="dialog" aria-label="Welcome"><button>Start editing</button></div></div>`);
+      let out = renderSnapshot(await takeSnapshot(page, new Redactor()), { compact: true, maxTokens: 10_000 });
+      expect(out).toContain('dialog "Welcome" [modal]');
+      expect(out).toContain('button "Start editing"');
+      expect(out).not.toContain("Behind");
+
+      // One visible part of the page still usable: not modal.
+      await page.setContent(`<main inert><button>Behind</button></main><nav><a href="#">Home</a></nav>
+        <div role="dialog" aria-label="Welcome"><button>Start editing</button></div>`);
+      out = renderSnapshot(await takeSnapshot(page, new Redactor()), { compact: true, maxTokens: 10_000 });
+      expect(out).not.toContain("[modal]");
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("an element behind a modal gets an explicit error instead of 'could not build a stable locator'", async () => {
+    const { browser } = await launchBrowser({ channel });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`<main inert aria-hidden="true"><a href="#"><span>Edit</span></a></main>
+        <div role="dialog" aria-label="Welcome"><button>Start editing</button></div>`);
+      const redactor = new Redactor();
+      const snap = await takeSnapshot(page, redactor);
+      const node = [...snap.byRef.values()].find((n) => n.role === "link");
+      expect(node).toBeDefined();
+      const handle = await page.locator("main a").elementHandle();
+      await expect(
+        synthesizeTarget(page, node!.ref!, node!, handle!, redactor, { testIdAttribute: "data-testid" }),
+      ).rejects.toThrow(/inert or hidden.*behind an open dialog/);
     } finally {
       await browser.close();
     }

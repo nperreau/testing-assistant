@@ -179,8 +179,9 @@ export async function takeSnapshot(page: Page, redactor: Redactor): Promise<Snap
       .evaluate(
         (el) => {
           if (el.matches(":modal") || el.getAttribute("aria-modal") === "true") return true;
-          const shut = (e: Element) => e.closest('[inert], [aria-hidden="true"]') !== null;
-          if (shut(el)) return false;
+          // No named inner functions here: tsx wraps them in `__name()`, which doesn't exist in the page.
+          const SHUT = '[inert], [aria-hidden="true"]';
+          if (el.closest(SHUT)) return false;
           // Every visible sibling of the dialog and of its ancestors must be shut, and at least one must exist.
           let shutSiblings = 0;
           for (let a: Element = el; a.parentElement && a !== document.body; a = a.parentElement) {
@@ -188,7 +189,7 @@ export async function takeSnapshot(page: Page, redactor: Redactor): Promise<Snap
               if (s === a) continue;
               const r = s.getBoundingClientRect();
               if (!s.checkVisibility({ visibilityProperty: true }) || r.width * r.height === 0) continue;
-              if (!shut(s)) return false;
+              if (!s.closest(SHUT)) return false;
               shutSiblings++;
             }
           }

@@ -126,6 +126,17 @@ export async function synthesizeTarget(
   redactor: Redactor,
   opts: SynthesisOptions,
 ): Promise<Target> {
+  // An inert / aria-hidden element (typically the page behind a modal) can't be acted on, and role
+  // locators can't even see it: say so instead of failing later with a vaguer error.
+  if (!opts.forAssertion) {
+    const shut = await handle.evaluate((el) => el.closest('[inert], [aria-hidden="true"]') !== null).catch(() => false);
+    if (shut) {
+      throw new LocatorError(
+        `${describe(node)} [ref=${ref}] is inert or hidden from assistive technology ` +
+          `(probably behind an open dialog); deal with the dialog first`,
+      );
+    }
+  }
   const [{ role, name }, info] = await Promise.all([roleAndName(page, ref), domInfo(handle, opts.testIdAttribute)]);
   const base = baseCandidates(info, role ?? node.role, name ?? node.name, opts.forAssertion);
 
@@ -164,14 +175,6 @@ export async function synthesizeTarget(
   }
 
   if (accepted.length === 0) {
-    // Role, label and text locators skip inert / aria-hidden elements, e.g. the page behind a modal.
-    const shut = await handle.evaluate((el) => el.closest('[inert], [aria-hidden="true"]') !== null).catch(() => false);
-    if (shut) {
-      throw new LocatorError(
-        `${describe(node)} [ref=${ref}] is inert or hidden from assistive technology ` +
-          `(probably behind an open dialog); deal with the dialog first`,
-      );
-    }
     throw new LocatorError(`could not build a stable locator for ${ref} (${describe(node)})`);
   }
 
