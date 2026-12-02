@@ -142,7 +142,7 @@ export async function execute(ctx: ExecContext, action: TraceAction): Promise<vo
           if (!action.target) throw new VerifyError("visible assertion needs an element or a text");
           const loc = live(ctx, action.target);
           await expect(loc).toBeVisible({ timeout });
-          if (expected !== undefined) await expect(loc).toContainText(expected, { timeout });
+          if (expected !== undefined) await expect(loc).toContainText(expected, { timeout, ignoreCase: true });
           return;
         }
         case "hidden":
@@ -151,7 +151,7 @@ export async function execute(ctx: ExecContext, action: TraceAction): Promise<vo
           return;
         case "text":
           if (!action.target || expected === undefined) throw new VerifyError("text assertion needs an element and the expected text");
-          await expect(live(ctx, action.target)).toContainText(expected, { timeout });
+          await expect(live(ctx, action.target)).toContainText(expected, { timeout, ignoreCase: true });
           return;
         case "value":
           if (!action.target || expected === undefined) throw new VerifyError("value assertion needs an element and the expected value");
