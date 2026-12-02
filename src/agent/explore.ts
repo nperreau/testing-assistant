@@ -32,6 +32,8 @@ const PLAYWRIGHT_VERSION = (createRequire(import.meta.url)("playwright/package.j
 export type ExploreEvent =
   | { type: "run-started"; runId: string; name: string; model: string; browser: string; logPath: string }
   | { type: "warning"; message: string }
+  /** The run's browser is being downloaded first (Playwright's Chromium, Firefox or WebKit). */
+  | { type: "browser-install"; browser: string; title?: string; percent: number; total?: string; status: "running" | "done" | "failed" }
   | { type: "step-started"; stepId: string; text: string }
   /** The model is being asked for the next decision (`turn` counts within the step). */
   | { type: "deciding"; stepId: string; turn: number }
@@ -185,6 +187,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     channel: opts.channel,
     headed: opts.headed,
     onWarning: (message) => emit({ type: "warning", message }),
+    onInstall: (st) => emit({ type: "browser-install", browser: st.browser, title: st.title, percent: st.percent, total: st.total, status: st.status }),
   });
 
   const trace: Trace = {

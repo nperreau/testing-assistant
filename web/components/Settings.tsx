@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type Provider, type ProviderModels, type PublicSettings, type Settings } from "../api.ts";
+import { BrowserPicker } from "./BrowserPicker.tsx";
 import { Modal } from "./Modal.tsx";
 
 interface Props {
@@ -175,16 +176,7 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
           </div>
           <div>
             <h4>Browser</h4>
-            <label className="field">
-              <span>Browser to explore with</span>
-              <select value={s.channel} onChange={(e) => setS({ ...s, channel: e.target.value })}>
-                <option value="chrome">Google Chrome (installed)</option>
-                <option value="msedge">Microsoft Edge (installed)</option>
-                <option value="">Playwright's Chromium (npx playwright install chromium)</option>
-                <option value="firefox">Playwright's Firefox (npx playwright install firefox)</option>
-                <option value="webkit">Playwright's WebKit, Safari's engine (npx playwright install webkit)</option>
-              </select>
-            </label>
+            <BrowserPicker value={s.channel} onChange={(channel) => setS({ ...s, channel })} onError={onError} />
             <label className="check">
               <input type="checkbox" checked={s.headed} onChange={(e) => setS({ ...s, headed: e.target.checked })} />
               Show the browser window by default

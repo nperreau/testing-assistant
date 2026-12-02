@@ -9,8 +9,9 @@ import type { DecisionLogEntry } from "../src/llm/log.ts";
 import type { StepDraft } from "../src/agent/draft-steps.ts";
 import type { ImportedTest } from "../src/squash/convert.ts";
 import type { SquashImportResult } from "../src/server/workspace.ts";
+import type { BrowserOption, InstallState } from "../src/browser/browsers.ts";
 
-export type { ImportedTest, SquashImportResult, StepDraft, UiEvent, ModelChoice, ProviderModels, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
+export type { BrowserOption, InstallState, ImportedTest, SquashImportResult, StepDraft, UiEvent, ModelChoice, ProviderModels, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
 export type Provider = PublicSettings["providers"][number];
 /** "default" sends no reasoning switch: the model does what it normally does. */
 export type ReasoningChoice = "default" | "on" | "off";
@@ -82,6 +83,11 @@ export const api = {
       "providers/connect",
       { url, name, apiKey },
     ),
+
+  /** Browsers to explore with, and the progress of a Playwright browser install. */
+  browsers: () => call<{ browsers: BrowserOption[]; install: InstallState | null }>("GET", "browsers"),
+  installBrowser: (browser: string) => call<{ install: InstallState | null }>("POST", "browsers/install", { browser }),
+  cancelInstall: () => call<{ cancelled: boolean }>("POST", "browsers/cancel"),
 
   /** Checks and saves the Squash TM connection. */
   squashConnect: (input: SquashConnectInput) => call<PublicSettings>("PUT", "squash", input),

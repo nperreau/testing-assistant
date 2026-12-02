@@ -1,15 +1,17 @@
-import { chromium, firefox, webkit, type Browser, type BrowserType } from "playwright";
+import { chromium, firefox, webkit, type Browser } from "playwright";
+import { downloadName, engineOf, installBrowser, isInstalled, type InstallState } from "./browsers.ts";
 import { SetupError } from "./perform.ts";
 
 export interface LaunchOptions {
   /**
-   * Which browser: a Chromium channel ("chrome", "msedge"), or Playwright's own "firefox" or
-   * "webkit". Undefined = Playwright's bundled Chromium.
+   * Which browser: an installed app Playwright can drive ("chrome", "msedge", …) or one of
+   * Playwright's own, "firefox" / "webkit". Undefined or "" = Playwright's Chromium.
    */
   channel?: string;
   headed?: boolean;
-  /** Called when the bundled browser is missing and system Chrome is used instead. */
   onWarning?: (message: string) => void;
+  /** Playwright's browsers are installed when missing; this hears how the download goes. */
+  onInstall?: (state: InstallState) => void;
 }
 
 export interface LaunchedBrowser {
@@ -18,40 +20,31 @@ export interface LaunchedBrowser {
   description: string;
 }
 
-/** Browsers Playwright ships itself rather than using an installed channel. */
-const ENGINES: Record<string, { type: BrowserType; label: string }> = {
-  firefox: { type: firefox, label: "Firefox" },
-  webkit: { type: webkit, label: "WebKit" },
-};
-
-const missing = (e: unknown) => String(e).includes("Executable doesn't exist");
+const TYPES = { chromium, firefox, webkit };
 
 export async function launchBrowser(opts: LaunchOptions): Promise<LaunchedBrowser> {
   const headless = !opts.headed;
-  const engine = opts.channel ? ENGINES[opts.channel] : undefined;
-  if (engine) {
+  const download = downloadName(opts.channel);
+  if (download) {
+    if (!isInstalled(opts.channel)) {
+      try {
+        await installBrowser(download, opts.onInstall);
+      } catch (e) {
+        throw new SetupError(`${(e as Error).message}\nInstall it by hand with: npx playwright install ${download}`);
+      }
+    }
     try {
-      const browser = await engine.type.launch({ headless });
-      return { browser, description: `${opts.channel} ${browser.version()}` };
+      const browser = await TYPES[engineOf(opts.channel)].launch({ headless });
+      return { browser, description: `${download} ${browser.version()}` };
     } catch (e) {
-      if (!missing(e)) throw e;
-      throw new SetupError(`Playwright's ${engine.label} is not installed: run \`npx playwright install ${opts.channel}\`, then start the run again.`);
+      // Installed, but the system won't start it (seen with Playwright's Firefox on Windows 11).
+      if (!String(e).includes("spawn UNKNOWN")) throw e;
+      throw new SetupError(
+        `Playwright's ${download} is installed but this computer won't start it (spawn UNKNOWN). ` +
+          `Choose another browser in Settings → Browser, or reinstall it: npx playwright install --force ${download}`,
+      );
     }
   }
-  if (opts.channel) {
-    const browser = await chromium.launch({ channel: opts.channel, headless });
-    return { browser, description: `${opts.channel} ${browser.version()}` };
-  }
-  try {
-    const browser = await chromium.launch({ headless });
-    return { browser, description: `chromium ${browser.version()}` };
-  } catch (e) {
-    if (!missing(e)) throw e;
-    opts.onWarning?.(
-      "Playwright's bundled Chromium is not installed; using system Chrome (channel \"chrome\"). " +
-        "Run `npx playwright install chromium` or set the channel explicitly to silence this.",
-    );
-    const browser = await chromium.launch({ channel: "chrome", headless });
-    return { browser, description: `chrome ${browser.version()} (fallback)` };
-  }
+  const browser = await TYPES[engineOf(opts.channel)].launch({ channel: opts.channel, headless });
+  return { browser, description: `${opts.channel} ${browser.version()}` };
 }

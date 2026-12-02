@@ -99,6 +99,12 @@ function reasoningFlag(v: string | undefined): "on" | "off" | undefined {
 
 const warn = (m: string) => console.log(` ! ${m}`);
 
+/** Install progress of a Playwright browser the run needs. */
+function installLine(st: { browser: string; title?: string; percent: number; total?: string; status: string }) {
+  if (st.status === "done") return console.log(` Installed Playwright's ${st.browser}.`);
+  if (st.status === "running") console.log(` Downloading ${st.title ?? st.browser}: ${st.percent}%${st.total ? ` of ${st.total}` : ""}`);
+}
+
 function render(e: ExploreEvent) {
   switch (e.type) {
     case "run-started":
@@ -106,6 +112,9 @@ function render(e: ExploreEvent) {
       break;
     case "warning":
       warn(e.message);
+      break;
+    case "browser-install":
+      installLine(e);
       break;
     case "step-started":
       console.log(` ${e.stepId.padEnd(3)} ${e.text}`);
@@ -216,6 +225,7 @@ async function cmdReplay(args: string[]) {
     channel: o.channel ?? config.browser.channel,
     headed: o.headed,
     onWarning: warn,
+    onInstall: installLine,
   });
   try {
     console.log(`${trace.name} — replay — ${description}`);

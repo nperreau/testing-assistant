@@ -369,6 +369,10 @@ details.thought pre {
 .provider-check { font-size: 12px; margin-top: 6px; }
 .provider-check.ok { color: var(--ok); }
 .provider-check.bad { color: var(--bad); }
+.install { margin: 2px 0 8px; font-size: 12px; }
+.install-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.progress { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 6px; }
+.progress > div { height: 100%; background: var(--accent); border-radius: 999px; transition: width .5s ease; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; border-top: 1px solid var(--border); margin-top: 14px; padding-top: 6px; }
 .switch { position: relative; width: 34px; height: 20px; flex: none; }
 .switch input { opacity: 0; width: 0; height: 0; }

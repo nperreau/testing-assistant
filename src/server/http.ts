@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import { build } from "esbuild";
 import { ZodError } from "zod";
+import { cancelInstall, installBrowser, installState, listBrowsers } from "../browser/browsers.ts";
 import { draftBudget, draftSteps, MAX_DRAFT_TEXT } from "../agent/draft-steps.ts";
 import { ConfigError } from "../config.ts";
 import { ProviderError } from "../llm/backends/openai-compatible.ts";
@@ -179,6 +180,18 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       if (!(model instanceof LlmDecisionModel)) throw new HttpError(400, "this model can't write steps");
       const draft = await draftSteps(model, text, body.baseURL);
       return json(res, 200, { ...draft, warnings });
+    }
+
+    if (a === "browsers") {
+      if (!b && method === "GET") return json(res, 200, { browsers: listBrowsers(), install: installState() ?? null });
+      if (b === "install" && method === "POST") {
+        const body = (await readJson(req)) as { browser?: string };
+        if (!["chromium", "firefox", "webkit"].includes(body.browser ?? "")) throw new HttpError(400, "Playwright can install chromium, firefox or webkit");
+        // Runs on after the response; its progress is read back through GET /api/browsers.
+        installBrowser(body.browser ?? "").catch(() => {});
+        return json(res, 202, { install: installState() ?? null });
+      }
+      if (b === "cancel" && method === "POST") return json(res, 200, { cancelled: cancelInstall() });
     }
 
     if (a === "squash") return squashRoute(req, res, method, b);
@@ -376,6 +389,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     url: `http://127.0.0.1:${port}/`,
     token,
     server,
-    close: () => new Promise((r) => server.close(() => r())),
+    close: () => {
+      cancelInstall();
+      return new Promise((r) => server.close(() => r()));
+    },
   };
 }

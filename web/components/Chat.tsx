@@ -539,6 +539,29 @@ function Messages({ events, reasoning, allPassed, live, testId, runId, onImage, 
           </div>,
         );
         break;
+      case "browser-install":
+        // One line that updates as the download goes: only the latest of a row of these.
+        if (events[i + 1]?.type === "browser-install") break;
+        out.push(
+          <div key={i} className={`note ${e.status === "failed" ? "warn" : "muted"}`}>
+            {e.status === "done" ? (
+              <>✓ Installed Playwright's {e.browser}.</>
+            ) : e.status === "failed" ? (
+              <>⚠ Installing Playwright's {e.browser} failed.</>
+            ) : (
+              <div className="install">
+                <span>
+                  {e.percent >= 100 ? "Unpacking" : "Downloading"} {e.title?.replace(/\s*\(playwright [^)]*\)$/, "") ?? `Playwright's ${e.browser}`} for this run…{" "}
+                  {e.percent < 100 && <>{e.percent}%{e.total ? ` of ${e.total}` : ""}</>}
+                </span>
+                <div className="progress" aria-hidden>
+                  <div style={{ width: `${Math.max(2, e.percent)}%` }} />
+                </div>
+              </div>
+            )}
+          </div>,
+        );
+        break;
       case "step-started": {
         steps.set(e.stepId, e.text);
         out.push(
