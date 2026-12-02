@@ -31,6 +31,8 @@ export const SettingsSchema = z.object({
   json: JsonStrategy.default("auto"),
   temperature: z.number().min(0).max(2).default(0),
   maxTokens: z.number().int().positive().default(1024),
+  /** Output limit when reasoning is on: the reasoning shares it with the answer. */
+  reasoningMaxTokens: z.number().int().positive().default(4096),
   requireReason: z.boolean().default(false),
   maxActionsPerStep: z.number().int().min(1).max(30).default(8),
   headed: z.boolean().default(false),

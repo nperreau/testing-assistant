@@ -12,7 +12,7 @@ import { startSite, type RunningSite } from "../bench/site/server.ts";
 import { DecisionSchema } from "../src/agent/actions.schema.ts";
 import { explore } from "../src/agent/explore.ts";
 import { ConfigError, ConfigSchema, createModel, loadConfig } from "../src/config.ts";
-import { OpenAICompatibleBackend, ProviderError } from "../src/llm/backends/openai-compatible.ts";
+import { openAiReasoningFields, OpenAICompatibleBackend, ProviderError } from "../src/llm/backends/openai-compatible.ts";
 import { LlmDecisionModel } from "../src/llm/decide.ts";
 import { extractJson, JsonExtractError } from "../src/llm/json.ts";
 import { ModelError, type ChatMessage } from "../src/llm/types.ts";
@@ -204,6 +204,129 @@ describe("Ollama backend", () => {
   });
 });
 
+// ---------- token usage and the reasoning switch ----------
+
+describe("token usage and reasoning", () => {
+  const ok = (message: object, usage?: object, finish = "stop") => ({
+    raw: JSON.stringify({ choices: [{ message: { role: "assistant", ...message }, finish_reason: finish }], ...(usage ? { usage } : {}) }),
+  });
+  function reasoningModel(reasoning: "on" | "off" | undefined, onWarning?: (m: string) => void, ep = endpoint) {
+    const backend = new OpenAICompatibleBackend({ endpoint: ep, model: "fake-7b", temperature: 0, maxTokens: 256, timeoutMs: 5000, reasoning, onWarning });
+    return new LlmDecisionModel("fake", backend, { strategy: "prompt-only", reasoning, onWarning });
+  }
+
+  test("a server that reports no usage gives undefined, not zero", async () => {
+    handler = () => ok({ content: '{"action":"done"}' });
+    const res = await reasoningModel(undefined).decideWith(messages, DecisionSchema);
+    expect(res.usage).toBeUndefined();
+  });
+
+  test("partial usage keeps what was reported; reasoning tokens are read", async () => {
+    handler = () => ok({ content: '{"action":"done"}' }, { completion_tokens: 40, completion_tokens_details: { reasoning_tokens: 30 } });
+    const res = await reasoningModel(undefined).decideWith(messages, DecisionSchema);
+    expect(res.usage).toEqual({ completionTokens: 40, reasoningTokens: 30 });
+    expect(res.usage!.promptTokens).toBeUndefined();
+  });
+
+  test("usage of failed attempts travels with ModelError", async () => {
+    handler = () => ok({ content: "no json here" }, { prompt_tokens: 100, completion_tokens: 5 });
+    const err = await reasoningModel(undefined)
+      .decideWith(messages, DecisionSchema)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ModelError);
+    expect((err as ModelError).usage).toMatchObject({ promptTokens: 300, completionTokens: 15 });
+  });
+
+  test("reasoning text is kept, whether separate or inline <think>", async () => {
+    handler = () => ok({ content: '{"action":"done"}', reasoning_content: "The step is already done." });
+    expect((await reasoningModel(undefined).decideWith(messages, DecisionSchema)).attempts[0]!.reasoning).toBe("The step is already done.");
+    handler = () => ok({ content: '<think>Nothing left to do.</think>{"action":"done"}' });
+    const res = await reasoningModel(undefined).decideWith(messages, DecisionSchema);
+    expect(res.decision).toEqual({ action: "done" });
+    expect(res.attempts[0]!.reasoning).toBe("Nothing left to do.");
+  });
+
+  test("no switch is sent by default; on/off sends reasoning_effort and chat_template_kwargs", async () => {
+    handler = () => ok({ content: '{"action":"done"}' });
+    await reasoningModel(undefined).decideWith(messages, DecisionSchema);
+    await reasoningModel("off").decideWith(messages, DecisionSchema);
+    await reasoningModel("on").decideWith(messages, DecisionSchema);
+    const [none, off, on] = requests.map((r) => r.body as unknown as Record<string, unknown>);
+    expect(none).not.toHaveProperty("reasoning_effort");
+    expect(none).not.toHaveProperty("chat_template_kwargs");
+    expect(off).toMatchObject({ reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } });
+    expect(on).toMatchObject({ reasoning_effort: "medium", chat_template_kwargs: { enable_thinking: true } });
+  });
+
+  test("hosted APIs get their own reasoning field", () => {
+    expect(openAiReasoningFields("https://api.openai.com/v1", "off")).toEqual({ reasoning_effort: "none" });
+    expect(openAiReasoningFields("https://openrouter.ai/api/v1", "on")).toEqual({ reasoning: { enabled: true } });
+  });
+
+  test("a server that refuses the switch: dropped once, one warning, the run goes on", async () => {
+    const warnings: string[] = [];
+    handler = (r) =>
+      "reasoning_effort" in r.body
+        ? { status: 400, raw: `{"error":{"message":"Invalid 'reasoning_effort' value: 'none'."}}` }
+        : ok({ content: '{"action":"done"}' }, { prompt_tokens: 10, completion_tokens: 2 });
+    const m = reasoningModel("off", (w) => warnings.push(w));
+    expect((await m.decideWith(messages, DecisionSchema)).decision).toEqual({ action: "done" });
+    await m.decideWith(messages, DecisionSchema);
+    expect(requests.map((r) => "reasoning_effort" in r.body)).toEqual([true, false, false]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/doesn't accept the reasoning switch/);
+  });
+
+  test("a 400 about something else is not taken for a refused switch", async () => {
+    handler = () => ({ status: 400, raw: '{"error":"the prompt is longer than the context"}' });
+    await expect(reasoningModel("on").decideWith(messages, DecisionSchema)).rejects.toThrow(/request rejected/);
+    expect(requests).toHaveLength(1);
+  });
+
+  test("warns once when a reply is cut off at the token limit", async () => {
+    const warnings: string[] = [];
+    handler = () => ok({ content: "" }, { prompt_tokens: 1000, completion_tokens: 256 }, "length");
+    await expect(reasoningModel("on", (w) => warnings.push(w)).decideWith(messages, DecisionSchema)).rejects.toThrow(ModelError);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/cut off.*with reasoning on/s);
+  });
+
+  test("warns once when reasoning is off but the model reasoned anyway", async () => {
+    const warnings: string[] = [];
+    handler = () => ok({ content: '{"action":"done"}', reasoning_content: "hmm" }, { completion_tokens: 20, completion_tokens_details: { reasoning_tokens: 15 } });
+    const m = reasoningModel("off", (w) => warnings.push(w));
+    await m.decideWith(messages, DecisionSchema);
+    await m.decideWith(messages, DecisionSchema);
+    expect(warnings).toEqual([expect.stringMatching(/ignored the switch/)]);
+  });
+
+  test("Ollama: think is sent, dropped with a warning when the model can't reason", async () => {
+    const warnings: string[] = [];
+    handler = (r) =>
+      (r.body as unknown as { think?: boolean }).think === true
+        ? { status: 400, raw: '{"error":"\\"qwen2.5:7b\\" does not support thinking"}' }
+        : {
+            raw: JSON.stringify({ message: { role: "assistant", content: '{"action":"done"}', thinking: "ok" }, done_reason: "stop", prompt_eval_count: 50, eval_count: 5 }),
+          };
+    const m = createModel(
+      { provider: "ollama", model: "qwen2.5:7b", endpoint, json: "prompt-only", reasoning: "on" },
+      ConfigSchema.parse({}),
+      { onWarning: (w) => warnings.push(w) },
+    ) as LlmDecisionModel;
+    const res = await m.decideWith(messages, DecisionSchema);
+    expect(res.decision).toEqual({ action: "done" });
+    expect(res.usage).toEqual({ promptTokens: 50, completionTokens: 5 });
+    expect(res.attempts[0]!.reasoning).toBe("ok");
+    expect(requests.map((r) => (r.body as unknown as { think?: boolean }).think)).toEqual([true, undefined]);
+    expect(warnings[0]).toMatch(/can't switch reasoning on \("qwen2.5:7b" does not support thinking\)/);
+
+    requests.length = 0;
+    const off = createModel({ provider: "ollama", model: "x", endpoint, json: "prompt-only", reasoning: "off" }, ConfigSchema.parse({})) as LlmDecisionModel;
+    await off.decideWith(messages, DecisionSchema);
+    expect((requests[0]!.body as unknown as { think?: boolean }).think).toBe(false);
+  });
+});
+
 // ---------- model selection (what the CLI flags map to) ----------
 
 describe("createModel", () => {
@@ -288,6 +411,8 @@ describe("explore through an OpenAI-compatible server", () => {
     expect(r.stats.rejections).toBe(0);
     expect(r.trace.meta.model).toBe("openai-compatible:fake-7b");
     expect(requests.length).toBe(r.stats.modelCalls);
+    // The fake server reports 100 prompt + 10 answer tokens per call.
+    expect(r.stats).toMatchObject({ promptTokens: 100 * r.stats.modelCalls, completionTokens: 10 * r.stats.modelCalls, uncountedCalls: 0 });
 
     const wire = JSON.stringify(requests.map((q) => q.body));
     expect(wire).toContain("{{PASSWORD}}");

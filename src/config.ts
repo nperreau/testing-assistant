@@ -15,7 +15,7 @@ import { OllamaBackend } from "./llm/backends/ollama.ts";
 import { OpenAICompatibleBackend } from "./llm/backends/openai-compatible.ts";
 import { ScriptedModel } from "./llm/backends/scripted.ts";
 import { JsonStrategy, LlmDecisionModel } from "./llm/decide.ts";
-import type { DecisionModel } from "./llm/types.ts";
+import type { DecisionModel, Reasoning } from "./llm/types.ts";
 
 /**
  * Provider presets. `ollama` uses Ollama's native API (its OpenAI-compatible endpoint silently
@@ -43,6 +43,8 @@ const LlmSettings = {
   timeoutMs: z.number().int().positive().default(120_000),
   maxRetries: z.number().int().min(0).default(2),
   requireReason: z.boolean().optional(),
+  /** Reasoning models: "on" or "off" (absent = the model's default). */
+  reasoning: z.enum(["on", "off"]).optional(),
   extraBody: z.record(z.string(), z.unknown()).optional(),
 };
 
@@ -104,6 +106,7 @@ export interface ModelSelection {
   maxTokens?: number;
   timeoutMs?: number;
   contextLength?: number;
+  reasoning?: Reasoning;
 }
 
 export interface CreateModelOptions {
@@ -151,7 +154,8 @@ function buildLlm(
   opts: CreateModelOptions,
 ): DecisionModel {
   const strategy = sel.json === undefined ? entry.json : JsonStrategy.parse(sel.json);
-  const llmOpts = { strategy, maxRetries: entry.maxRetries, requireReason: entry.requireReason, onWarning: opts.onWarning };
+  const reasoning = sel.reasoning ?? entry.reasoning;
+  const llmOpts = { strategy, maxRetries: entry.maxRetries, requireReason: entry.requireReason, reasoning, onWarning: opts.onWarning };
   if (entry.backend === "ollama") {
     const backend = new OllamaBackend({
       endpoint: sel.endpoint ?? entry.endpoint,
@@ -161,6 +165,7 @@ function buildLlm(
       timeoutMs: sel.timeoutMs ?? entry.timeoutMs,
       contextLength: sel.contextLength ?? entry.contextLength,
       extraOptions: entry.extraBody,
+      reasoning,
       onWarning: opts.onWarning,
     });
     return new LlmDecisionModel(id, backend, llmOpts);
@@ -182,6 +187,8 @@ function buildLlm(
     maxTokens: sel.maxTokens ?? entry.maxTokens,
     timeoutMs: sel.timeoutMs ?? entry.timeoutMs,
     extraBody: entry.extraBody,
+    reasoning,
+    onWarning: opts.onWarning,
   });
   return new LlmDecisionModel(id, backend, llmOpts);
 }

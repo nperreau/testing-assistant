@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { explore, type ExploreEvent } from "../agent/explore.ts";
 import { SetupError } from "../browser/perform.ts";
 import { ProviderError } from "../llm/backends/openai-compatible.ts";
+import type { Reasoning } from "../llm/types.ts";
 import { loadTest, TestFileError } from "../testfile.ts";
 import { modelFor, type ModelChoice, type SettingsStore } from "./settings.ts";
 import type { RunMeta, Workspace } from "./workspace.ts";
@@ -24,6 +25,10 @@ interface ActiveRun {
   listeners: Set<Listener>;
   abort: AbortController;
   done: Promise<void>;
+  /** Step by step: still pausing between steps ("Run to the end" turns it off). */
+  stepByStep: boolean;
+  /** Set while paused between steps; calling it lets the run go on. */
+  resume?: () => void;
 }
 
 export class Busy extends Error {}
@@ -41,7 +46,11 @@ export class RunManager {
     return this.active?.meta.status === "running" ? this.active.meta : undefined;
   }
 
-  start(testId: string, choice: ModelChoice, headed: boolean): RunMeta {
+  /**
+   * `reasoning` turns reasoning on or off for reasoning models (undefined = the model's default).
+   * `stepByStep` pauses after each step until `continue` is called.
+   */
+  start(testId: string, choice: ModelChoice, headed: boolean, reasoning?: Reasoning, stepByStep = false): RunMeta {
     if (this.current) throw new Busy(`a run is already going (${this.current.testName}); stop it first`);
     const s = this.settings.get();
     const testPath = this.ws.testPath(testId);
@@ -52,7 +61,11 @@ export class RunManager {
     mkdirSync(join(dir, "shots"), { recursive: true });
 
     const warnings: string[] = [];
-    const model = modelFor(choice, s, (m) => warnings.push(m));
+    const model = modelFor(choice, s, (m) => warnings.push(m), (sel) =>
+      reasoning === "on"
+        ? { ...sel, reasoning, maxTokens: Math.max(sel.maxTokens ?? 0, s.reasoningMaxTokens) }
+        : { ...sel, reasoning },
+    );
     if (choice.providerId !== "scripted") this.settings.setLastModel(choice.providerId, choice.model);
 
     const meta: RunMeta = {
@@ -63,8 +76,17 @@ export class RunManager {
       startedAt: new Date().toISOString(),
       status: "running",
       stepsTotal: test.steps.length,
+      ...(reasoning ? { reasoning } : {}),
+      ...(stepByStep ? { stepByStep: true as const } : {}),
     };
-    const run: ActiveRun = { meta, events: [], listeners: new Set(), abort: new AbortController(), done: Promise.resolve() };
+    const run: ActiveRun = {
+      meta,
+      events: [],
+      listeners: new Set(),
+      abort: new AbortController(),
+      done: Promise.resolve(),
+      stepByStep,
+    };
     this.active = run;
     writeFileSync(join(dir, "meta.json"), JSON.stringify(meta, null, 2));
 
@@ -93,6 +115,7 @@ export class RunManager {
           requireReason: model.requireReason ?? s.requireReason,
           runsDir: this.ws.runsDir(testId),
           onEvent: push,
+          pauseAfterStep: stepByStep ? () => this.pause(run) : undefined,
         });
         writeFileSync(join(dir, "trace.json"), JSON.stringify(result.trace, null, 2) + "\n");
         meta.stepsPassed = result.trace.steps.filter((x) => x.status === "passed").length;
@@ -104,6 +127,7 @@ export class RunManager {
         meta.error = message.split("\n")[0];
         push({ type: "run-error", message });
       } finally {
+        run.resume = undefined;
         meta.finishedAt = new Date().toISOString();
         writeFileSync(join(dir, "meta.json"), JSON.stringify(meta, null, 2));
         push({ type: "run-closed", meta: { ...meta } });
@@ -117,6 +141,35 @@ export class RunManager {
     if (this.active?.meta.runId !== runId || this.active.meta.status !== "running") return false;
     this.active.abort.abort();
     return true;
+  }
+
+  /**
+   * Lets a paused step-by-step run go on to its next step. With `toEnd`, it stops pausing.
+   * False when that run isn't paused (a second click does nothing).
+   */
+  continue(runId: string, toEnd = false): boolean {
+    const a = this.active;
+    if (a?.meta.runId !== runId || a.meta.status !== "running" || !a.resume) return false;
+    if (toEnd) a.stepByStep = false;
+    const go = a.resume;
+    a.resume = undefined;
+    go();
+    return true;
+  }
+
+  /** Waits for `continue` or Stop. Once "Run to the end" was pressed, doesn't pause. */
+  private pause(run: ActiveRun): Promise<void> | undefined {
+    const signal = run.abort.signal;
+    if (!run.stepByStep || signal.aborted) return undefined;
+    return new Promise((resolve) => {
+      const done = () => {
+        signal.removeEventListener("abort", done);
+        run.resume = undefined;
+        resolve();
+      };
+      signal.addEventListener("abort", done, { once: true });
+      run.resume = done;
+    });
   }
 
   /** Waits for the active run (tests). */

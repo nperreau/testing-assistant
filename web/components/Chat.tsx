@@ -1,5 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type DecisionLogEntry, type ModelChoice, type ProviderModels, type PublicSettings, type RunMeta, type Trace, type UiEvent } from "../api.ts";
+import {
+  api,
+  type DecisionLogEntry,
+  type ModelChoice,
+  type ProviderModels,
+  type PublicSettings,
+  type ReasoningChoice,
+  type RunMeta,
+  type RunOptions,
+  type Trace,
+  type UiEvent,
+} from "../api.ts";
 import { describeAction, locatorCode, timeAgo } from "../describe.ts";
 import { Modal } from "./Modal.tsx";
 import { ConnectDialog } from "./Connect.tsx";
@@ -7,6 +18,9 @@ import { CHOICE_KEY, fromKey, keyOf, modelGroups, savedChoice } from "../models.
 
 type TraceAction = Trace["steps"][number]["actions"][number];
 type ActionEvent = Extract<UiEvent, { type: "action" }>;
+type DecidedEvent = Extract<UiEvent, { type: "decided" }>;
+type PausedEvent = Extract<UiEvent, { type: "paused" }>;
+type Usage = NonNullable<DecidedEvent["usage"]>;
 
 interface Props {
   testId: string;
@@ -17,12 +31,23 @@ interface Props {
   onRefreshModels(): void;
   onOpenSettings(): void;
   onSettingsChanged(s: PublicSettings): void;
-  onRun(choice: ModelChoice, headed: boolean): Promise<RunMeta | null>;
+  onRun(choice: ModelChoice, opts: RunOptions): Promise<RunMeta | null>;
   onRunClosed(): void;
   onError(e: unknown): void;
 }
 
 const ADD_LINK = "__add_link__";
+const REASONING_KEY = "testing-assistant.reasoning";
+const REASONING_NEXT: Record<ReasoningChoice, ReasoningChoice> = { default: "on", on: "off", off: "default" };
+const REASONING_HELP: Record<ReasoningChoice, string> = {
+  default: "Reasoning: the model's default (nothing is sent). Click to turn it on.",
+  on: "Reasoning on: reasoning models think before each answer. Slower and uses more tokens; can help on tricky pages. Click to turn it off.",
+  off: "Reasoning off: reasoning models answer straight away. Faster. Click to go back to the model's default.",
+};
+function savedReasoning(): ReasoningChoice {
+  const v = localStorage.getItem(REASONING_KEY);
+  return v === "on" || v === "off" ? v : "default";
+}
 
 export function Chat(props: Props) {
   const { testId, settings, models, activeRun } = props;
@@ -37,6 +62,11 @@ export function Chat(props: Props) {
     if (k) localStorage.setItem(CHOICE_KEY, k);
   };
   const [headed, setHeaded] = useState(settings.headed);
+  const [reasoning, setReasoningState] = useState<ReasoningChoice>(savedReasoning);
+  const setReasoning = (r: ReasoningChoice) => {
+    setReasoningState(r);
+    localStorage.setItem(REASONING_KEY, r);
+  };
   const [starting, setStarting] = useState(false);
   const [image, setImage] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<{ n: number; entry?: DecisionLogEntry; error?: string } | null>(null);
@@ -46,6 +76,10 @@ export function Chat(props: Props) {
 
   const running = !!activeRun && activeRun.status === "running";
   const runningHere = running && activeRun!.testId === testId;
+  // Waiting for Continue: only for the live run being shown (old runs' history has "paused" too).
+  const paused = runningHere && runId === activeRun!.runId && live ? pausedAt(events) : undefined;
+  const [continuing, setContinuing] = useState(false);
+  useEffect(() => setContinuing(false), [paused]);
 
   // Past runs for this test; open the newest (or the live one).
   useEffect(() => {
@@ -105,10 +139,10 @@ export function Chat(props: Props) {
     if (all.length && !all.includes(choice)) setChoice(all[0]!);
   }, [options, choice]);
 
-  const start = async () => {
+  const start = async (stepByStep = false) => {
     if (!choice) return;
     setStarting(true);
-    const meta = await props.onRun(fromKey(choice), headed);
+    const meta = await props.onRun(fromKey(choice), { headed, reasoning, stepByStep });
     setStarting(false);
     if (meta) {
       setRuns((rs) => [meta, ...rs]);
@@ -117,6 +151,14 @@ export function Chat(props: Props) {
   };
 
   const stop = () => activeRun && api.stopRun(activeRun.testId, activeRun.runId).catch(props.onError);
+  const goOn = (toEnd: boolean) => {
+    if (!activeRun) return;
+    setContinuing(true);
+    api.continueRun(activeRun.testId, activeRun.runId, toEnd).catch((e) => {
+      setContinuing(false);
+      props.onError(e);
+    });
+  };
 
   const openPrompt = (n: number) => {
     if (!runId) return;
@@ -128,13 +170,24 @@ export function Chat(props: Props) {
   };
 
   const meta = runs.find((r) => r.runId === runId);
+  const tokens = useMemo(() => tokenStatus(events), [events]);
 
   return (
     <section className="chat" aria-label="Assistant">
       <header className="chat-head">
         <div>
           <h2>Assistant</h2>
-          <span className="muted small">{meta ? `${meta.model} · ${timeAgo(meta.startedAt)}` : "Explores the site and reports each action it finds"}</span>
+          <span className="muted small">
+            {meta
+              ? `${meta.model} · ${timeAgo(meta.startedAt)}${meta.reasoning ? ` · reasoning ${meta.reasoning}` : ""}${meta.stepByStep ? " · step by step" : ""}`
+              : "Explores the site and reports each action it finds"}
+            {meta && tokens && (
+              <span className={`token-total${tokens.known ? "" : " unknown"}`} title={tokens.detail}>
+                {" · "}
+                {tokens.short}
+              </span>
+            )}
+          </span>
         </div>
         <div className="spacer" />
         {runs.length > 0 && (
@@ -166,6 +219,7 @@ export function Chat(props: Props) {
         )}
         <Messages
           events={events}
+          reasoning={meta?.reasoning}
           live={live}
           testId={testId}
           runId={runId}
@@ -204,20 +258,53 @@ export function Chat(props: Props) {
           <label className="check" title="Open a visible browser window while exploring">
             <input type="checkbox" checked={headed} onChange={(e) => setHeaded(e.target.checked)} aria-label="Show browser" /> Show browser
           </label>
+          <button
+            type="button"
+            className={`reasoning-btn ${reasoning}`}
+            onClick={() => setReasoning(REASONING_NEXT[reasoning])}
+            title={REASONING_HELP[reasoning]}
+            aria-label={`Reasoning: ${reasoning === "default" ? "model default" : reasoning}`}
+          >
+            <span className="brain" aria-hidden="true">
+              🧠
+            </span>
+            Reasoning <span className="state">{reasoning === "default" ? "default" : reasoning}</span>
+          </button>
           <div className="spacer" />
           {runningHere ? (
-            <button className="btn danger" onClick={stop}>
-              ■ Stop
-            </button>
+            <div className="run-controls">
+              {paused && (
+                <>
+                  <button
+                    className="btn ghost"
+                    onClick={() => goOn(true)}
+                    disabled={continuing}
+                    title="Stop pausing and run the remaining steps"
+                  >
+                    Run to the end
+                  </button>
+                  <button
+                    className="btn primary"
+                    onClick={() => goOn(false)}
+                    disabled={continuing}
+                    title={`Go on with step ${paused.next.stepId.slice(1)}`}
+                    autoFocus
+                  >
+                    ⏵ Continue
+                  </button>
+                </>
+              )}
+              <button className="btn danger" onClick={stop}>
+                ■ Stop
+              </button>
+            </div>
           ) : (
-            <button
-              className="btn primary"
-              onClick={() => void start()}
+            <RunButton
               disabled={!choice || starting || running}
               title={running ? `Another test is running (${activeRun!.testName})` : undefined}
-            >
-              {starting ? "Starting…" : "▶ Run"}
-            </button>
+              label={starting ? "Starting…" : "▶ Run"}
+              onRun={(stepByStep) => void start(stepByStep)}
+            />
           )}
         </div>
         {options.filter((g) => g.error).length > 0 && (
@@ -262,6 +349,84 @@ export function Chat(props: Props) {
   );
 }
 
+/** The pause the run is waiting at, if the last thing it did was pause. */
+function pausedAt(events: UiEvent[]): PausedEvent | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.type === "paused") return e;
+    if (e.type === "resumed" || e.type === "step-started" || e.type === "run-finished" || e.type === "run-closed") return undefined;
+  }
+  return undefined;
+}
+
+/** "▶ Run" with a ▾ menu: "Step by step" pauses after each step until Continue is pressed. */
+function RunButton({ disabled, title, label, onRun }: { disabled: boolean; title?: string; label: string; onRun(stepByStep: boolean): void }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  const caret = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    wrap.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+    const away = (e: MouseEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const close = () => setOpen(false);
+    document.addEventListener("mousedown", away);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      window.removeEventListener("blur", close);
+    };
+  }, [open]);
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
+  const menuKeys = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      caret.current?.focus();
+    }
+  };
+
+  return (
+    <div className="split-btn" ref={wrap}>
+      <button className="btn primary" onClick={() => onRun(false)} disabled={disabled} title={title}>
+        {label}
+      </button>
+      <button
+        ref={caret}
+        className="btn primary caret"
+        onClick={() => setOpen((o) => !o)}
+        disabled={disabled}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="More ways to run"
+        title={title ?? "More ways to run"}
+      >
+        ▾
+      </button>
+      {open && (
+        <div className="menu up" role="menu" aria-label="Run" onKeyDown={menuKeys}>
+          <button
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              onRun(true);
+            }}
+          >
+            <b>Step by step</b>
+            <span className="muted small">Pause after each step until you press Continue</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function runLabel(r: RunMeta): string {
   const res =
     r.status === "running" ? "running…"
@@ -291,9 +456,11 @@ function PromptView({ entry }: { entry: DecisionLogEntry }) {
         </div>
       ))}
       {entry.error && <p className="error-text">{entry.error}</p>}
+      {entry.attempts.some((a) => a.reasoning) && (
+        <Thought text={entry.attempts.map((a) => a.reasoning).filter(Boolean).join("\n\n— retry —\n\n")} />
+      )}
       <p className="muted small">
-        {entry.model} · {(entry.latencyMs / 1000).toFixed(1)} s
-        {(entry.usage as { promptTokens?: number } | undefined)?.promptTokens ? ` · ${(entry.usage as { promptTokens: number }).promptTokens} prompt tokens` : ""}
+        {entry.model} · {(entry.latencyMs / 1000).toFixed(1)} s · {usageText(entry.usage as Usage | undefined)}
       </p>
     </div>
   );
@@ -303,6 +470,8 @@ function PromptView({ entry }: { entry: DecisionLogEntry }) {
 
 interface MessagesProps {
   events: UiEvent[];
+  /** The run's reasoning switch, if it had one. */
+  reasoning?: "on" | "off";
   live: boolean;
   testId: string;
   runId: string | null;
@@ -310,8 +479,24 @@ interface MessagesProps {
   onPrompt(n: number): void;
 }
 
-function Messages({ events, live, testId, runId, onImage, onPrompt }: MessagesProps) {
+function Messages({ events, reasoning, live, testId, runId, onImage, onPrompt }: MessagesProps) {
   const out: React.ReactNode[] = [];
+  // Model calls by decision index; each is shown once, with the action, retry or step result it led to.
+  const decided = new Map<number, DecidedEvent>();
+  const shown = new Set<number>();
+  let model = "";
+  let warnedUnreported = false;
+  const callInfo = (n: number) => {
+    const d = decided.get(n);
+    if (!d) return null;
+    shown.add(n);
+    return (
+      <>
+        <TokenChip usage={d.usage} />
+        {d.reasoning && <Thought text={d.reasoning} tokens={d.usage?.reasoningTokens} />}
+      </>
+    );
+  };
   const steps = new Map<string, string>();
   const actions: ActionEvent[] = [];
   const shot = (file?: string) => (file && runId ? api.shotUrl(testId, runId, file) : undefined);
@@ -320,11 +505,24 @@ function Messages({ events, live, testId, runId, onImage, onPrompt }: MessagesPr
   events.forEach((e, i) => {
     switch (e.type) {
       case "run-started":
+        model = e.model;
         out.push(
           <div key={i} className="bubble assistant">
-            Exploring <b>{e.name}</b> with <code>{e.model}</code> in {e.browser}.
+            Exploring <b>{e.name}</b> with <code>{e.model}</code> in {e.browser}
+            {reasoning ? <>, reasoning {reasoning}</> : null}.
           </div>,
         );
+        break;
+      case "decided":
+        decided.set(e.decision, e);
+        if (!e.usage && !warnedUnreported) {
+          warnedUnreported = true;
+          out.push(
+            <div key={i} className="note muted">
+              ⓘ Token count not available: {model ? <code>{model}</code> : "the model"} didn't report how many tokens it used.
+            </div>,
+          );
+        }
         break;
       case "warning":
         out.push(
@@ -369,6 +567,7 @@ function Messages({ events, live, testId, runId, onImage, onPrompt }: MessagesPr
                 <button className="link small" onClick={() => onPrompt(e.decision)}>
                   what the model saw
                 </button>
+                {callInfo(e.decision)}
               </div>
             </div>
             {url && (
@@ -394,23 +593,27 @@ function Messages({ events, live, testId, runId, onImage, onPrompt }: MessagesPr
               {e.reason && <span className="reason"> — “{e.reason}”</span>}{" "}
               <button className="link small" onClick={() => onPrompt(e.decision)}>
                 prompt
-              </button>
+              </button>{" "}
+              {callInfo(e.decision)}
             </div>
           </div>,
         );
         break;
       case "step-finished": {
         const url = shot(e.screenshot);
+        const rest = [...decided.values()].filter((d) => d.stepId === e.stepId && !shown.has(d.decision));
+        const restInfo = rest.map((d) => <span key={d.decision}>{callInfo(d.decision)}</span>);
         out.push(
           e.status === "passed" ? (
-            <div key={i} className="note ok">
-              ✓ Step {e.stepId.slice(1)} done
+            <div key={i} className="note ok step-done">
+              <span>✓ Step {e.stepId.slice(1)} done</span> {restInfo}
             </div>
           ) : (
             <div key={i} className="bubble assistant failed">
               <div className="action-main">
                 <b>✗ Step {e.stepId.slice(1)} failed</b>
                 <p>{e.failure}</p>
+                {restInfo.length > 0 && <div className="meta-row">{restInfo}</div>}
               </div>
               {url && (
                 <button className="thumb" onClick={() => onImage(url)} title="Show screenshot">
@@ -419,6 +622,20 @@ function Messages({ events, live, testId, runId, onImage, onPrompt }: MessagesPr
               )}
             </div>
           ),
+        );
+        break;
+      }
+      case "paused": {
+        // Only the pause the run is waiting at gets the "press Continue" line.
+        const waiting = live && last === e;
+        out.push(
+          <div key={i} className={`note paused${waiting ? " waiting" : ""}`}>
+            <span aria-hidden="true">⏸</span>
+            <div>
+              {waiting ? "Paused. " : ""}Next: <b>step {e.next.stepId.slice(1)}</b> — {e.next.text}
+              {waiting && <div className="muted small">Press Continue to go on, or Stop to end the run here.</div>}
+            </div>
+          </div>,
         );
         break;
       }
@@ -448,7 +665,7 @@ function Messages({ events, live, testId, runId, onImage, onPrompt }: MessagesPr
         const s = e.stats;
         out.push(
           <Summary key={i} status={e.status} actions={actions} steps={steps}>
-            {s.actions} actions · {s.modelCalls} model calls · {s.rejections} retried · {(s.durationMs / 1000).toFixed(1)} s
+            {s.actions} actions · {s.modelCalls} model calls · {s.rejections} retried · {statsTokens(s)} · {(s.durationMs / 1000).toFixed(1)} s
           </Summary>,
         );
         break;
@@ -456,7 +673,7 @@ function Messages({ events, live, testId, runId, onImage, onPrompt }: MessagesPr
     }
   });
 
-  if (live && last && (last.type === "deciding" || last.type === "step-started" || last.type === "run-started")) {
+  if (live && last && (last.type === "deciding" || last.type === "step-started" || last.type === "run-started" || last.type === "resumed")) {
     out.push(
       <div key="typing" className="bubble assistant typing" aria-label="The model is thinking">
         <span />
@@ -464,7 +681,7 @@ function Messages({ events, live, testId, runId, onImage, onPrompt }: MessagesPr
         <span />
       </div>,
     );
-  } else if (live && last && last.type !== "run-closed" && last.type !== "run-finished") {
+  } else if (live && last && last.type !== "run-closed" && last.type !== "run-finished" && last.type !== "paused") {
     out.push(
       <div key="working" className="note muted">
         working…
@@ -533,4 +750,117 @@ function Summary({
       </div>
     </div>
   );
+}
+
+// ---------- tokens and reasoning ----------
+
+const num = (n: number) => n.toLocaleString("en-US");
+const short = (n: number) => (n >= 10_000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : num(n));
+
+/** One call's usage for the "what the model saw" view. */
+function usageText(u: Usage | undefined): string {
+  if (!u || (u.promptTokens === undefined && u.completionTokens === undefined)) return "token count not reported by the server";
+  const p = u.promptTokens === undefined ? "? (not reported)" : num(u.promptTokens);
+  const c = u.completionTokens === undefined ? "? (not reported)" : num(u.completionTokens);
+  return `${p} prompt tokens · ${c} answer tokens${u.reasoningTokens ? ` (${num(u.reasoningTokens)} reasoning)` : ""}`;
+}
+
+/** Tokens one model call used, as a small chip. */
+function TokenChip({ usage }: { usage?: Usage }) {
+  if (!usage) {
+    return (
+      <span className="chip tokens unknown" title="The server didn't report how many tokens this call used">
+        tokens n/a
+      </span>
+    );
+  }
+  const p = usage.promptTokens;
+  const c = usage.completionTokens;
+  const title =
+    `${p === undefined ? "prompt tokens not reported" : `${num(p)} prompt tokens (the page and instructions sent)`}\n` +
+    `${c === undefined ? "answer tokens not reported" : `${num(c)} answer tokens`}` +
+    (usage.reasoningTokens ? `, of which ${num(usage.reasoningTokens)} reasoning` : "");
+  return (
+    <span className="chip tokens" title={title}>
+      {p === undefined ? "?" : short(p)} → {c === undefined ? "?" : short(c)} tokens
+    </span>
+  );
+}
+
+function Thought({ text, tokens }: { text: string; tokens?: number }) {
+  return (
+    <details className="thought">
+      <summary>
+        <span aria-hidden="true">🧠</span> Reasoning{tokens ? ` · ${num(tokens)} tokens` : ""}
+      </summary>
+      <pre>{text}</pre>
+    </details>
+  );
+}
+
+/** The run summary's token part. Runs from before token counting have no token stats. */
+function statsTokens(s: Extract<UiEvent, { type: "run-finished" }>["stats"]): string {
+  const st = s as Partial<typeof s>;
+  if (st.uncountedCalls === undefined) return "token counts not recorded (older run)";
+  if (s.modelCalls > 0 && s.uncountedCalls === s.modelCalls) return "tokens not reported by the model";
+  const reasoning = s.reasoningTokens ? `, ${num(s.reasoningTokens)} reasoning` : "";
+  const partial = s.uncountedCalls ? ` (at least: ${s.uncountedCalls} of ${s.modelCalls} calls not counted)` : "";
+  return `${num(s.promptTokens)} in / ${num(s.completionTokens)} out tokens${reasoning}${partial}`;
+}
+
+interface TokenStatus {
+  known: boolean;
+  /** For the header. */
+  short: string;
+  /** Tooltip: what the number means, or why there is none. */
+  detail: string;
+}
+
+/** Running token total for the header, from the run's events so far. */
+function tokenStatus(events: UiEvent[]): TokenStatus | null {
+  const calls = events.filter((e): e is DecidedEvent => e.type === "decided");
+  const started = events.find((e) => e.type === "run-started");
+  const model = started?.type === "run-started" ? started.model : "the model";
+  if (calls.length === 0) {
+    // A closed run that asked the model but has no "decided" events was recorded before token
+    // counting (also when it ended in an error, without "run-finished"). A live run is just waiting.
+    const asked = events.some((e) => e.type === "deciding");
+    const closed = events.some((e) => e.type === "run-closed");
+    if (asked && closed) {
+      return {
+        known: false,
+        short: "tokens not recorded",
+        detail: "Token counts weren't recorded for this run: it ran before token counting was added.",
+      };
+    }
+    return null;
+  }
+  let prompt = 0;
+  let answer = 0;
+  let reasoning = 0;
+  let uncounted = 0;
+  for (const c of calls) {
+    if (c.usage?.promptTokens === undefined || c.usage.completionTokens === undefined) uncounted++;
+    prompt += c.usage?.promptTokens ?? 0;
+    answer += c.usage?.completionTokens ?? 0;
+    reasoning += c.usage?.reasoningTokens ?? 0;
+  }
+  if (uncounted === calls.length && prompt + answer === 0) {
+    return {
+      known: false,
+      short: "tokens not reported",
+      detail: `Token count not available: ${model} didn't report how many tokens it used.`,
+    };
+  }
+  const total = prompt + answer;
+  const parts =
+    `${num(prompt)} prompt + ${num(answer)} answer tokens${reasoning ? ` (${num(reasoning)} reasoning)` : ""}` +
+    ` over ${calls.length} model call${calls.length === 1 ? "" : "s"}`;
+  return uncounted
+    ? {
+        known: true,
+        short: `≥ ${short(total)} tokens`,
+        detail: `At least ${num(total)} tokens: ${parts}. The server didn't (fully) report ${uncounted} of the calls.`,
+      }
+    : { known: true, short: `${short(total)} tokens`, detail: `${num(total)} tokens: ${parts}.` };
 }

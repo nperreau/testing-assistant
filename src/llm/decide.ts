@@ -12,7 +12,17 @@ import { z, type ZodType } from "zod";
 import type { Decision } from "../agent/actions.schema.ts";
 import { HttpError, type ChatBackend, type ResponseFormat } from "./backends/openai-compatible.ts";
 import { extractJson, JsonExtractError } from "./json.ts";
-import { ModelError, type ChatMessage, type DecisionAttempt, type DecisionModel, type DecisionRequest, type DecisionResult } from "./types.ts";
+import {
+  addUsage,
+  ModelError,
+  type ChatMessage,
+  type DecisionAttempt,
+  type DecisionModel,
+  type DecisionRequest,
+  type DecisionResult,
+  type Reasoning,
+  type TokenUsage,
+} from "./types.ts";
 
 export const JsonStrategy = z.enum(["auto", "native-schema", "json-mode", "prompt-only"]);
 export type JsonStrategy = z.infer<typeof JsonStrategy>;
@@ -29,6 +39,8 @@ export interface LlmModelOptions {
   /** Extra attempts after an invalid reply (default 2). */
   maxRetries?: number;
   requireReason?: boolean;
+  /** The reasoning switch sent to the server, to notice when a server ignores "off". */
+  reasoning?: Reasoning;
   onWarning?: (message: string) => void;
 }
 
@@ -55,6 +67,12 @@ function responseFormat(strategy: ConcreteStrategy, schema: ZodType, name: strin
   }
 }
 
+/** Reasoning written inline as <think>…</think> (servers that don't separate it). */
+function inlineReasoning(content: string): string | undefined {
+  const m = /<think>([\s\S]*?)(<\/think>|$)/i.exec(content);
+  return m?.[1]?.trim() || undefined;
+}
+
 function describeInvalid(parsed: ReturnType<ZodType["safeParse"]>): string {
   return parsed.success ? "" : z.prettifyError(parsed.error).replace(/\n+/g, "; ");
 }
@@ -77,6 +95,30 @@ export class LlmDecisionModel implements DecisionModel {
   }
 
   private warnedTruncation = false;
+  private warnedCutOff = false;
+  private warnedIgnoredOff = false;
+
+  /** Replies that stop at the output limit usually hold no JSON yet; reasoning shares that limit. */
+  private checkCutOff(truncated?: boolean) {
+    if (this.warnedCutOff || !truncated) return;
+    this.warnedCutOff = true;
+    const r = this.opts.reasoning;
+    this.opts.onWarning?.(
+      "a reply was cut off at the output token limit before the model finished. " +
+        (r === "off"
+          ? "Raise “Max answer tokens” in Settings."
+          : r === "on"
+            ? "Reasoning counts against that limit: raise “… with reasoning on” in Settings, or turn reasoning off."
+            : "If the model reasons, that counts against the limit: raise “Max answer tokens” in Settings, or turn reasoning off."),
+    );
+  }
+
+  private checkIgnoredOff(reasoning: string | undefined, usage: TokenUsage | undefined) {
+    if (this.warnedIgnoredOff || this.opts.reasoning !== "off") return;
+    if (!reasoning && !(usage?.reasoningTokens && usage.reasoningTokens > 0)) return;
+    this.warnedIgnoredOff = true;
+    this.opts.onWarning?.("reasoning is set to off, but this server or model ignored the switch and reasoned anyway");
+  }
 
   /**
    * Servers like Ollama silently cut prompts longer than their context window. If the server
@@ -116,12 +158,12 @@ export class LlmDecisionModel implements DecisionModel {
     initial: ChatMessage[],
     schema: ZodType<T>,
     labels: { name: string; what: string; retryHint?: string },
-  ): Promise<{ value: T; attempts: DecisionAttempt[]; latencyMs: number; usage: { promptTokens: number; completionTokens: number } }> {
+  ): Promise<{ value: T; attempts: DecisionAttempt[]; latencyMs: number; usage?: TokenUsage }> {
     const started = Date.now();
     const attempts: DecisionAttempt[] = [];
     let messages = initial;
-    let promptTokens = 0;
-    let completionTokens = 0;
+    // Stays undefined while the server reports nothing: "unknown", not zero.
+    let usage: TokenUsage | undefined;
 
     for (let attempt = 0; attempt <= this.maxRetries; ) {
       let reply;
@@ -137,25 +179,23 @@ export class LlmDecisionModel implements DecisionModel {
           this.strategy = next;
           continue; // same attempt, weaker strategy
         }
-        if (e instanceof HttpError) throw new ModelError(`request rejected: ${e.message}`, attempts);
+        if (e instanceof HttpError) throw new ModelError(`request rejected: ${e.message}`, attempts, usage);
         throw e;
       }
       this.checkTruncation(messages, reply.usage?.promptTokens);
-      promptTokens += reply.usage?.promptTokens ?? 0;
-      completionTokens += reply.usage?.completionTokens ?? 0;
+      this.checkCutOff(reply.truncated);
+      usage = addUsage(usage, reply.usage);
+      const reasoning = reply.reasoning?.trim() || inlineReasoning(reply.content);
+      this.checkIgnoredOff(reasoning, reply.usage);
+      const withReasoning = reasoning ? { reasoning } : {};
 
       let error: string;
       try {
         const value = extractJson(reply.content);
         const parsed = schema.safeParse(value);
         if (parsed.success) {
-          attempts.push({ raw: reply.content });
-          return {
-            value: parsed.data,
-            attempts,
-            latencyMs: Date.now() - started,
-            usage: { promptTokens, completionTokens },
-          };
+          attempts.push({ raw: reply.content, ...withReasoning });
+          return { value: parsed.data, attempts, latencyMs: Date.now() - started, usage };
         }
         error = describeInvalid(parsed);
       } catch (e) {
@@ -163,7 +203,7 @@ export class LlmDecisionModel implements DecisionModel {
         error = e.message;
       }
 
-      attempts.push({ raw: reply.content, error });
+      attempts.push({ raw: reply.content, error, ...withReasoning });
       attempt++;
       messages = [
         ...messages,
@@ -175,6 +215,6 @@ export class LlmDecisionModel implements DecisionModel {
       ];
     }
 
-    throw new ModelError(`no valid ${labels.what} after ${attempts.length} attempts: ${attempts.at(-1)?.error}`, attempts);
+    throw new ModelError(`no valid ${labels.what} after ${attempts.length} attempts: ${attempts.at(-1)?.error}`, attempts, usage);
   }
 }

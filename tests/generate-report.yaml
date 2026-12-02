@@ -1,6 +1,0 @@
-name: Generate report
-baseURL: http://127.0.0.1:3000
-steps:
-  - Go to /reports
-  - Generate the report
-  - Verify the heading "Report ready" is visible

@@ -164,6 +164,14 @@ export async function synthesizeTarget(
   }
 
   if (accepted.length === 0) {
+    // Role, label and text locators skip inert / aria-hidden elements, e.g. the page behind a modal.
+    const shut = await handle.evaluate((el) => el.closest('[inert], [aria-hidden="true"]') !== null).catch(() => false);
+    if (shut) {
+      throw new LocatorError(
+        `${describe(node)} [ref=${ref}] is inert or hidden from assistive technology ` +
+          `(probably behind an open dialog); deal with the dialog first`,
+      );
+    }
     throw new LocatorError(`could not build a stable locator for ${ref} (${describe(node)})`);
   }
 

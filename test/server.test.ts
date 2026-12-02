@@ -55,6 +55,33 @@ const api = async (method: string, path: string, body?: unknown, token = ui.toke
   return { status: res.status, data: text ? JSON.parse(text) : undefined };
 };
 
+type Ev = { type: string; [k: string]: unknown };
+
+/** Collects a live run's events (a paused run's SSE stream never ends, so tests listen directly). */
+function collect(runId: string) {
+  const events: Ev[] = [];
+  let check = () => {};
+  runs.subscribe("login", runId, (e) => {
+    events.push(e as unknown as Ev);
+    check();
+  }, () => {});
+  return {
+    events,
+    until: (pred: (es: Ev[]) => boolean) =>
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`timed out; last event: ${events.at(-1)?.type}`)), 20_000);
+        check = () => {
+          if (pred(events)) {
+            clearTimeout(timer);
+            check = () => {};
+            resolve();
+          }
+        };
+        check();
+      }),
+  };
+}
+
 /** Raw request with a chosen Host header (fetch won't let us set it). */
 function withHost(host: string): Promise<number> {
   const u = new URL(ui.url);
@@ -163,6 +190,12 @@ describe("a run", () => {
     expect(events[0]!.type).toBe("run-started");
     expect(events.filter((e) => e.type === "action")).toHaveLength(5);
     expect(events.some((e) => e.type === "deciding")).toBe(true);
+    // One "decided" per model call; the scripted model reports no tokens, and the stats say so.
+    const finished = events.find((e) => e.type === "run-finished") as unknown as { stats: { modelCalls: number; uncountedCalls: number } };
+    const decided = events.filter((e) => e.type === "decided");
+    expect(decided).toHaveLength(finished.stats.modelCalls);
+    expect(decided.every((e) => e.usage === undefined)).toBe(true);
+    expect(finished.stats.uncountedCalls).toBe(finished.stats.modelCalls);
     expect(events.at(-1)).toMatchObject({ type: "run-closed", meta: { status: "complete", stepsPassed: 3 } });
     expect(text).toContain("event: end");
 
@@ -186,6 +219,75 @@ describe("a run", () => {
     // No secret anywhere the browser can read.
     expect(text).not.toContain("hunter2");
     expect(readFileSync(join(wsDir, ".runs", "login", runId, "events.jsonl"), "utf8")).not.toContain("hunter2");
+  });
+
+  test("the reasoning switch is checked and kept with the run", async () => {
+    const decisions = join(wsDir, "..", "login.decisions.json");
+    expect((await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, reasoning: "maybe" })).status).toBe(400);
+    const { status, data } = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, reasoning: "off" });
+    expect(status).toBe(201);
+    expect(data.reasoning).toBe("off");
+    await api("POST", `tests/login/runs/${data.runId}/stop`);
+    await runs.idle();
+    const meta = (await api("GET", "tests/login/runs")).data.find((r: { runId: string }) => r.runId === data.runId);
+    expect(meta.reasoning).toBe("off");
+  });
+
+  test("step by step pauses after each step until Continue", async () => {
+    const decisions = join(wsDir, "..", "login.decisions.json");
+    const { status, data } = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, stepByStep: true });
+    expect(status).toBe(201);
+    expect(data.stepByStep).toBe(true);
+    const runId = data.runId as string;
+    const seen = collect(runId);
+
+    // login has 3 steps: a pause after steps 1 and 2, none after the last.
+    await seen.until((es) => es.filter((e) => e.type === "paused").length === 1);
+    const first = seen.events.filter((e) => e.type === "paused")[0]!;
+    expect(first).toMatchObject({ afterStepId: "s1", next: { stepId: "s2" } });
+    // Nothing happens while paused.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(seen.events.at(-1)!.type).toBe("paused");
+
+    expect((await api("POST", `tests/login/runs/${runId}/continue`, {})).data.continued).toBe(true);
+    // A second click before the next pause does nothing.
+    expect((await api("POST", `tests/login/runs/${runId}/continue`, {})).data.continued).toBe(false);
+    await seen.until((es) => es.filter((e) => e.type === "paused").length === 2);
+    expect((await api("POST", `tests/login/runs/${runId}/continue`, {})).data.continued).toBe(true);
+    await runs.idle();
+
+    expect(seen.events.filter((e) => e.type === "paused")).toHaveLength(2);
+    expect(seen.events.filter((e) => e.type === "resumed")).toHaveLength(2);
+    expect(seen.events.at(-1)).toMatchObject({ type: "run-closed", meta: { status: "complete", stepsPassed: 3, stepByStep: true } });
+  });
+
+  test("Run to the end stops pausing", async () => {
+    const decisions = join(wsDir, "..", "login.decisions.json");
+    const { data } = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, stepByStep: true });
+    const seen = collect(data.runId);
+    await seen.until((es) => es.some((e) => e.type === "paused"));
+    expect((await api("POST", `tests/login/runs/${data.runId}/continue`, { toEnd: true })).data.continued).toBe(true);
+    await runs.idle();
+    expect(seen.events.filter((e) => e.type === "paused")).toHaveLength(1);
+    expect(seen.events.at(-1)).toMatchObject({ type: "run-closed", meta: { status: "complete" } });
+  });
+
+  test("Stop while paused ends the run; the steps left are not run", async () => {
+    const decisions = join(wsDir, "..", "login.decisions.json");
+    const { data } = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, stepByStep: true });
+    const seen = collect(data.runId);
+    await seen.until((es) => es.some((e) => e.type === "paused"));
+    expect((await api("POST", `tests/login/runs/${data.runId}/stop`)).data.stopped).toBe(true);
+    await runs.idle();
+    expect(seen.events.filter((e) => e.type === "step-started")).toHaveLength(1);
+    expect(seen.events.some((e) => e.type === "resumed")).toBe(false);
+    expect(seen.events.at(-1)).toMatchObject({ type: "run-closed", meta: { status: "stopped", stepsPassed: 1 } });
+    const trace = (await api("GET", `tests/login/runs/${data.runId}/trace`)).data;
+    expect(trace.steps.map((s: { status: string }) => s.status)).toEqual(["passed", "not-run", "not-run"]);
+  });
+
+  test("Continue on a run that isn't paused does nothing", async () => {
+    expect((await api("POST", "tests/login/runs/nope/continue", {})).data.continued).toBe(false);
   });
 
   test("stop ends a run before the next decision", async () => {

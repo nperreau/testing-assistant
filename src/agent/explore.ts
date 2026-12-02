@@ -17,7 +17,7 @@ import { RefError, resolveRef } from "../browser/refs.ts";
 import { diff, DEFAULT_SETTLE, hasEffect, navigationWatcher, observe, settle, type SettleOptions } from "../browser/settle.ts";
 import { describe, isInIframe, renderSnapshot, takeSnapshot, type Snapshot } from "../browser/snapshot.ts";
 import { DecisionLog } from "../llm/log.ts";
-import { ModelError, type DecisionModel } from "../llm/types.ts";
+import { ModelError, type DecisionAttempt, type DecisionModel, type TokenUsage } from "../llm/types.ts";
 import { Redactor } from "../redact.ts";
 import { placeholdersIn, substitute, type LoadedTest } from "../testfile.ts";
 import { toCode } from "../trace/locator.ts";
@@ -35,6 +35,20 @@ export type ExploreEvent =
   | { type: "step-started"; stepId: string; text: string }
   /** The model is being asked for the next decision (`turn` counts within the step). */
   | { type: "deciding"; stepId: string; turn: number }
+  /**
+   * The model answered (or gave up after retries). `usage` is absent when the server reported no
+   * token counts. Comes before the action / rejection it led to.
+   */
+  | {
+      type: "decided";
+      stepId: string;
+      decision: number;
+      usage?: TokenUsage;
+      latencyMs: number;
+      /** The model's reasoning text, when it reasoned. */
+      reasoning?: string;
+      failed?: boolean;
+    }
   | {
       type: "action";
       stepId: string;
@@ -53,6 +67,9 @@ export type ExploreEvent =
     }
   | { type: "rejected"; stepId: string; message: string; attempted?: string; reason?: string; decision: number }
   | { type: "step-finished"; stepId: string; status: Step["status"]; failure?: string; screenshot?: string }
+  /** Step-by-step runs: waiting for the go-ahead before the next step. */
+  | { type: "paused"; afterStepId: string; next: { stepId: string; text: string } }
+  | { type: "resumed" }
   | { type: "replay-started" }
   | { type: "replay-finished"; passed: boolean; failedAction?: string; error?: string }
   | { type: "state-saved"; path: string }
@@ -64,6 +81,13 @@ export interface ExploreStats {
   modelCalls: number;
   rejections: number;
   durationMs: number;
+  /** Token totals over the calls the server reported (see uncountedCalls). */
+  promptTokens: number;
+  completionTokens: number;
+  /** Only when the server reported reasoning tokens. */
+  reasoningTokens?: number;
+  /** Model calls whose prompt or reply tokens the server didn't report. */
+  uncountedCalls: number;
 }
 
 export interface ExploreOptions {
@@ -91,6 +115,12 @@ export interface ExploreOptions {
   screenshotDir?: string;
   /** Called with each verified action right before it runs (the benchmark uses it to see which element was targeted). */
   beforeAction?: (action: TraceAction, page: Page) => Promise<void>;
+  /**
+   * Step by step: called after each step that another step follows, with the browser still open.
+   * Returning a promise pauses the run until it settles (it should also settle when `signal`
+   * aborts); returning nothing goes straight on.
+   */
+  pauseAfterStep?: (step: { stepId: string; next: { stepId: string; text: string } }) => Promise<void> | undefined;
 }
 
 export interface ExploreResult {
@@ -124,7 +154,32 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   const logPath = join(opts.runsDir ?? "runs", runId, "decisions.jsonl");
   const log = new DecisionLog(logPath, redactor);
   const system = loadSystemPrompt(promptVariant);
-  const stats: ExploreStats = { actions: 0, fragileLocators: 0, modelCalls: 0, rejections: 0, durationMs: 0 };
+  const stats: ExploreStats = {
+    actions: 0, fragileLocators: 0, modelCalls: 0, rejections: 0, durationMs: 0,
+    promptTokens: 0, completionTokens: 0, uncountedCalls: 0,
+  };
+  const count = (usage: TokenUsage | undefined) => {
+    if (usage?.promptTokens === undefined || usage.completionTokens === undefined) stats.uncountedCalls++;
+    stats.promptTokens += usage?.promptTokens ?? 0;
+    stats.completionTokens += usage?.completionTokens ?? 0;
+    if (usage?.reasoningTokens !== undefined) stats.reasoningTokens = (stats.reasoningTokens ?? 0) + usage.reasoningTokens;
+  };
+  const decided = (stepId: string, decision: number, usage: TokenUsage | undefined, latencyMs: number, attempts: DecisionAttempt[], failed?: boolean) => {
+    count(usage);
+    const reasoning = attempts
+      .map((a) => a.reasoning)
+      .filter(Boolean)
+      .join("\n\n— retry —\n\n");
+    emit({
+      type: "decided",
+      stepId,
+      decision,
+      latencyMs,
+      ...(usage ? { usage } : {}),
+      ...(reasoning ? { reasoning: reasoning.slice(0, 20_000) } : {}),
+      ...(failed ? { failed } : {}),
+    });
+  };
 
   const { browser, description } = await launchBrowser({
     channel: opts.channel,
@@ -222,12 +277,14 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             ts: new Date().toISOString(), runId, stepId: step.id, turn, model: model.id, promptVariant,
             messages, attempts: res.attempts, decision, latencyMs: res.latencyMs, usage: res.usage,
           });
+          decided(step.id, decisionIndex, res.usage, res.latencyMs, res.attempts);
         } catch (e) {
           if (!(e instanceof ModelError)) throw e;
           log.write({
             ts: new Date().toISOString(), runId, stepId: step.id, turn, model: model.id, promptVariant,
-            messages, attempts: e.attempts, error: e.message, latencyMs: 0,
+            messages, attempts: e.attempts, error: e.message, latencyMs: 0, usage: e.usage,
           });
+          decided(step.id, decisionIndex, e.usage, 0, e.attempts, true);
           step.status = "failed";
           step.failure = `model error: ${e.message}`;
           break;
@@ -321,6 +378,19 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       const endShot = step.status === "failed" ? await shoot(page, opts.screenshotDir, `${step.id}-failed`) : undefined;
       emit({ type: "step-finished", stepId: step.id, status: step.status, failure: step.failure, screenshot: endShot });
       if (step.status === "failed" && test.file.settings.onStepFailure === "stop") stopped = true;
+
+      const next = trace.steps[trace.steps.indexOf(step) + 1];
+      if (opts.pauseAfterStep && next && !stopped && !opts.signal?.aborted) {
+        const info = { stepId: step.id, next: { stepId: next.id, text: next.text } };
+        const wait = opts.pauseAfterStep(info);
+        if (wait) {
+          emit({ type: "paused", afterStepId: info.stepId, next: info.next });
+          await wait;
+          // Stopped while paused: the steps left stay "not-run".
+          if (opts.signal?.aborted) break;
+          emit({ type: "resumed" });
+        }
+      }
     }
     await context.close();
 

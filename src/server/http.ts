@@ -209,11 +209,23 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       if (b && c === "runs") {
         if (!d && method === "GET") return json(res, 200, ws.runs(b));
         if (!d && method === "POST") {
-          const body = (await readJson(req)) as { providerId?: string; model?: string; headed?: boolean };
+          const body = (await readJson(req)) as {
+            providerId?: string;
+            model?: string;
+            headed?: boolean;
+            reasoning?: unknown;
+            stepByStep?: boolean;
+          };
           if (!body.providerId || !body.model) throw new HttpError(400, "choose a model first");
-          return json(res, 201, runs.start(b, { providerId: body.providerId, model: body.model }, !!body.headed));
+          const reasoning = body.reasoning === undefined || body.reasoning === "default" ? undefined : body.reasoning;
+          if (reasoning !== undefined && reasoning !== "on" && reasoning !== "off") throw new HttpError(400, "reasoning must be on, off or default");
+          return json(res, 201, runs.start(b, { providerId: body.providerId, model: body.model }, !!body.headed, reasoning, !!body.stepByStep));
         }
         if (d && e === "stop" && method === "POST") return json(res, 200, { stopped: runs.stop(d) });
+        if (d && e === "continue" && method === "POST") {
+          const body = (await readJson(req)) as { toEnd?: boolean };
+          return json(res, 200, { continued: runs.continue(d, !!body.toEnd) });
+        }
         if (d && e === "events" && method === "GET") return streamEvents(req, res, b, d);
         if (d && e === "trace" && method === "GET") {
           const p = join(ws.runDir(b, d), "trace.json");

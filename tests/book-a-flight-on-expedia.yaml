@@ -1,0 +1,9 @@
+name: Book a flight on expedia
+baseURL: https://www.expedia.fr/
+variables:
+  AMOUNT:
+    from: env
+steps:
+  - Go to /
+  - "Destination: Los angeles, Dates: July 5 - July 15, 2 persons one room, confirm"
+  - There should be at least {{AMOUNT}} of listings

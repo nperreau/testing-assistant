@@ -47,7 +47,7 @@ Presets (default endpoint): `ollama` (localhost:11434, native API), `lmstudio` (
 
 `ollama` talks to Ollama's native API on purpose: Ollama's OpenAI-compatible endpoint silently cuts prompts to 2048 tokens, which is less than many page snapshots. Set the context with `--context-length` (default 8192).
 
-Options that override the config: `--endpoint`, `--json auto|native-schema|json-mode|prompt-only`, `--api-key-env VAR`, `--temperature N|none`, `--max-tokens N`, `--timeout-ms N`, `--context-length N` (Ollama). API keys are only ever read from environment variables (or a `.env` file), never from the command line or the config.
+Options that override the config: `--endpoint`, `--json auto|native-schema|json-mode|prompt-only`, `--api-key-env VAR`, `--temperature N|none`, `--max-tokens N`, `--timeout-ms N`, `--context-length N` (Ollama), `--reasoning on|off` (reasoning models; leave it out for the model's default). API keys are only ever read from environment variables (or a `.env` file), never from the command line or the config.
 
 Check what a server supports before exploring:
 

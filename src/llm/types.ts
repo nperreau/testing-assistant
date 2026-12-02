@@ -35,14 +35,30 @@ export interface DecisionRequest {
 export interface DecisionAttempt {
   raw: string;
   error?: string;
+  /** The model's reasoning text, when it reasoned before answering. */
+  reasoning?: string;
 }
+
+/**
+ * Tokens as the server reported them. A missing field means the server didn't say, never zero;
+ * a missing `TokenUsage` means it reported nothing at all.
+ */
+export interface TokenUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  /** The part of completionTokens spent reasoning (only some servers report it). */
+  reasoningTokens?: number;
+}
+
+/** Whether reasoning models should reason before answering. Absent = the model's own default. */
+export type Reasoning = "on" | "off";
 
 export interface DecisionResult {
   decision: Decision;
   /** Every attempt, including invalid ones that were retried. */
   attempts: DecisionAttempt[];
   latencyMs: number;
-  usage?: { promptTokens?: number; completionTokens?: number };
+  usage?: TokenUsage;
 }
 
 export interface DecisionModel {
@@ -58,7 +74,21 @@ export class ModelError extends Error {
   constructor(
     message: string,
     readonly attempts: DecisionAttempt[] = [],
+    /** Tokens spent on the failed attempts. */
+    readonly usage?: TokenUsage,
   ) {
     super(message);
   }
+}
+
+/** Adds b to a; a field stays undefined only if neither side reported it. */
+export function addUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
+  if (!b) return a;
+  if (!a) return { ...b };
+  const sum = (x?: number, y?: number) => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
+  return {
+    promptTokens: sum(a.promptTokens, b.promptTokens),
+    completionTokens: sum(a.completionTokens, b.completionTokens),
+    reasoningTokens: sum(a.reasoningTokens, b.reasoningTokens),
+  };
 }

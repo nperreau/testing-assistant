@@ -171,11 +171,32 @@ export async function takeSnapshot(page: Page, redactor: Redactor): Promise<Snap
   const roots = parseAriaSnapshot(yaml);
 
   // The AI snapshot doesn't say whether a dialog is modal. A cookie banner with role="dialog"
-  // must not hide the page, so ask the DOM: native modal <dialog> or aria-modal="true".
+  // must not hide the page, so ask the DOM: native modal <dialog>, aria-modal="true", or a page
+  // whose every other visible part is inert / aria-hidden (what OOUI, e.g. Wikipedia, does).
   for (const n of walk(roots)) {
     if (!DIALOG_ROLES.has(n.role) || !n.ref) continue;
     const modal = await refLocator(page, n.ref)
-      .evaluate((el) => el.matches(":modal") || el.getAttribute("aria-modal") === "true", undefined, { timeout: 2000 })
+      .evaluate(
+        (el) => {
+          if (el.matches(":modal") || el.getAttribute("aria-modal") === "true") return true;
+          const shut = (e: Element) => e.closest('[inert], [aria-hidden="true"]') !== null;
+          if (shut(el)) return false;
+          // Every visible sibling of the dialog and of its ancestors must be shut, and at least one must exist.
+          let shutSiblings = 0;
+          for (let a: Element = el; a.parentElement && a !== document.body; a = a.parentElement) {
+            for (const s of Array.from(a.parentElement.children)) {
+              if (s === a) continue;
+              const r = s.getBoundingClientRect();
+              if (!s.checkVisibility({ visibilityProperty: true }) || r.width * r.height === 0) continue;
+              if (!shut(s)) return false;
+              shutSiblings++;
+            }
+          }
+          return shutSiblings > 0;
+        },
+        undefined,
+        { timeout: 2000 },
+      )
       .catch(() => false);
     if (modal) n.attrs.modal = "true";
   }

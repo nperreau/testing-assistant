@@ -4,7 +4,7 @@
  *
  * Only transport: no JSON strategy, no validation (see ../decide.ts).
  */
-import type { ChatMessage } from "../types.ts";
+import type { ChatMessage, Reasoning, TokenUsage } from "../types.ts";
 
 export interface OpenAICompatibleOptions {
   /** Base URL including `/v1`, e.g. http://localhost:11434/v1 */
@@ -18,6 +18,9 @@ export interface OpenAICompatibleOptions {
   timeoutMs: number;
   /** Extra fields merged into the request body (server-specific options). */
   extraBody?: Record<string, unknown>;
+  /** Turn reasoning on or off (absent = leave it to the model). */
+  reasoning?: Reasoning;
+  onWarning?: (message: string) => void;
 }
 
 export type ResponseFormat =
@@ -26,7 +29,11 @@ export type ResponseFormat =
 
 export interface ChatReply {
   content: string;
-  usage?: { promptTokens?: number; completionTokens?: number };
+  usage?: TokenUsage;
+  /** Reasoning text the server returned apart from the answer. */
+  reasoning?: string;
+  /** The reply stopped at the output token limit. */
+  truncated?: boolean;
 }
 
 /** The server rejected the request (4xx other than auth / not found). May mean "unsupported option". */
@@ -48,6 +55,9 @@ export interface ChatBackend {
 }
 
 export class OpenAICompatibleBackend implements ChatBackend {
+  /** Set once the server refused the reasoning switch; later requests go without it. */
+  private reasoningRefused = false;
+
   constructor(readonly opts: OpenAICompatibleOptions) {}
 
   get url(): string {
@@ -55,11 +65,26 @@ export class OpenAICompatibleBackend implements ChatBackend {
   }
 
   async chat(messages: ChatMessage[], responseFormat?: ResponseFormat): Promise<ChatReply> {
+    const switchFields = this.opts.reasoning && !this.reasoningRefused ? openAiReasoningFields(this.opts.endpoint, this.opts.reasoning) : undefined;
+    try {
+      return await this.send(messages, responseFormat, switchFields);
+    } catch (e) {
+      if (!switchFields || !(e instanceof HttpError) || !refusesReasoning(e)) throw e;
+      this.reasoningRefused = true;
+      this.opts.onWarning?.(
+        `${this.opts.model} doesn't accept the reasoning switch (${e.body.slice(0, 160)}); running with the model's default instead`,
+      );
+      return this.send(messages, responseFormat, undefined);
+    }
+  }
+
+  private async send(messages: ChatMessage[], responseFormat: ResponseFormat | undefined, switchFields: Record<string, unknown> | undefined): Promise<ChatReply> {
     const body: Record<string, unknown> = {
       model: this.opts.model,
       messages,
       max_tokens: this.opts.maxTokens,
       stream: false,
+      ...switchFields,
       ...this.opts.extraBody,
     };
     if (this.opts.temperature !== null) body.temperature = this.opts.temperature;
@@ -102,20 +127,50 @@ export class OpenAICompatibleBackend implements ChatBackend {
     if (!res.ok) throw new HttpError(res.status, text);
 
     let data: {
-      choices?: { message?: { content?: string | null } }[];
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
+      choices?: { message?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null }; finish_reason?: string | null }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
     };
     try {
       data = JSON.parse(text);
     } catch {
       throw new ProviderError(`${this.url} returned something that isn't JSON: ${text.slice(0, 200)}`);
     }
-    const content = data.choices?.[0]?.message?.content ?? "";
+    const choice = data.choices?.[0];
+    const u = data.usage;
     return {
-      content,
-      usage: data.usage
-        ? { promptTokens: data.usage.prompt_tokens, completionTokens: data.usage.completion_tokens }
-        : undefined,
+      content: choice?.message?.content ?? "",
+      reasoning: choice?.message?.reasoning_content || choice?.message?.reasoning || undefined,
+      truncated: choice?.finish_reason === "length",
+      usage:
+        u && (u.prompt_tokens !== undefined || u.completion_tokens !== undefined)
+          ? { promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens, reasoningTokens: u.completion_tokens_details?.reasoning_tokens }
+          : undefined,
     };
   }
+}
+
+/**
+ * The reasoning switch for an OpenAI-compatible server. There is no standard field, so:
+ *   OpenRouter  `reasoning: { enabled }`
+ *   OpenAI      `reasoning_effort` ("none" turns it off on models that allow it)
+ *   others      `reasoning_effort` (LM Studio honours it) and `chat_template_kwargs.enable_thinking`
+ *               (llama.cpp, vLLM, SGLang with Qwen-style templates; LM Studio ignores it)
+ */
+export function openAiReasoningFields(endpoint: string, reasoning: Reasoning): Record<string, unknown> {
+  const on = reasoning === "on";
+  let host = "";
+  try {
+    host = new URL(endpoint).hostname;
+  } catch {
+    // keep the generic fields
+  }
+  if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) return { reasoning: { enabled: on } };
+  const effort = { reasoning_effort: on ? "medium" : "none" };
+  if (host === "api.openai.com") return effort;
+  return { ...effort, chat_template_kwargs: { enable_thinking: on } };
+}
+
+/** A 400 about the reasoning switch itself (unknown field, value, or a model that can't reason). */
+export function refusesReasoning(e: HttpError): boolean {
+  return (e.status === 400 || e.status === 422) && /think|reasoning|chat_template/i.test(e.body);
 }

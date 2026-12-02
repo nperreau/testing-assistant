@@ -153,6 +153,16 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
                 <span>Max answer tokens</span>
                 <input type="number" min={64} step={64} value={s.maxTokens} onChange={(e) => setS({ ...s, maxTokens: Number(e.target.value) || 1024 })} />
               </label>
+              <label className="field narrow" title="Used when 🧠 Reasoning is on: the model's reasoning and its answer share this limit">
+                <span>… with reasoning on</span>
+                <input
+                  type="number"
+                  min={64}
+                  step={256}
+                  value={s.reasoningMaxTokens}
+                  onChange={(e) => setS({ ...s, reasoningMaxTokens: Number(e.target.value) || 4096 })}
+                />
+              </label>
               <label className="field narrow">
                 <span>Max actions per step</span>
                 <input type="number" min={1} max={30} value={s.maxActionsPerStep} onChange={(e) => setS({ ...s, maxActionsPerStep: Number(e.target.value) || 8 })} />

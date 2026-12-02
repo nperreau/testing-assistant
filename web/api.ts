@@ -10,6 +10,14 @@ import type { StepDraft } from "../src/agent/draft-steps.ts";
 
 export type { StepDraft, UiEvent, ModelChoice, ProviderModels, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
 export type Provider = PublicSettings["providers"][number];
+/** "default" sends no reasoning switch: the model does what it normally does. */
+export type ReasoningChoice = "default" | "on" | "off";
+export interface RunOptions {
+  headed: boolean;
+  reasoning: ReasoningChoice;
+  /** Pause after each step until Continue is pressed. */
+  stepByStep?: boolean;
+}
 
 const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="ui-token"]')?.content ?? "";
 
@@ -62,9 +70,12 @@ export const api = {
   duplicateTest: (id: string) => call<{ id: string }>("POST", `tests/${t(id)}/duplicate`),
 
   runs: (testId: string) => call<RunMeta[]>("GET", `tests/${t(testId)}/runs`),
-  startRun: (testId: string, choice: ModelChoice, headed: boolean) =>
-    call<RunMeta>("POST", `tests/${t(testId)}/runs`, { ...choice, headed }),
+  startRun: (testId: string, choice: ModelChoice, opts: RunOptions) =>
+    call<RunMeta>("POST", `tests/${t(testId)}/runs`, { ...choice, ...opts }),
   stopRun: (testId: string, runId: string) => call<{ stopped: boolean }>("POST", `tests/${t(testId)}/runs/${t(runId)}/stop`),
+  /** Lets a paused step-by-step run go on; `toEnd` stops the pausing. */
+  continueRun: (testId: string, runId: string, toEnd = false) =>
+    call<{ continued: boolean }>("POST", `tests/${t(testId)}/runs/${t(runId)}/continue`, { toEnd }),
   trace: (testId: string, runId: string) => call<Trace>("GET", `tests/${t(testId)}/runs/${t(runId)}/trace`),
   decision: (testId: string, runId: string, n: number) =>
     call<DecisionLogEntry>("GET", `tests/${t(testId)}/runs/${t(runId)}/decisions/${n}`),

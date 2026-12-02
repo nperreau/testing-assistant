@@ -1,8 +1,0 @@
-name: Sign up
-baseURL: http://127.0.0.1:3000
-variables:
-  NEW_PASSWORD: { from: env, secret: true }
-steps:
-  - Go to /signup
-  - Create an account for "Dana Lee" with email "dana@example.com" and password {{NEW_PASSWORD}}, accepting the terms
-  - Verify the heading "Account created" is visible

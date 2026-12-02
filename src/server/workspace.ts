@@ -64,6 +64,10 @@ export interface RunMeta {
   stepsPassed?: number;
   stepsTotal?: number;
   error?: string;
+  /** The reasoning switch the run used (absent = the model's default). */
+  reasoning?: "on" | "off";
+  /** Paused after each step for the user to continue. */
+  stepByStep?: true;
 }
 
 export class Workspace {

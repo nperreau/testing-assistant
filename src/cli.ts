@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { explore, type ExploreEvent } from "./agent/explore.ts";
+import { explore, type ExploreEvent, type ExploreResult } from "./agent/explore.ts";
 import { launchBrowser } from "./browser/launch.ts";
 import { SetupError } from "./browser/perform.ts";
 import { ConfigError, createModel, loadConfig, PROVIDERS, type ModelSelection } from "./config.ts";
@@ -51,6 +51,7 @@ Model options (override the config entry):
   --api-key-env VAR       environment variable that holds the API key (hosted providers)
   --temperature N         default 0; "none" to not send one
   --max-tokens N          default 1024
+  --reasoning on|off      reasoning models: think before answering (default: the model's own)
   --timeout-ms N          per request, default 120000
   --context-length N      Ollama only: context window per request (num_ctx), default 8192`;
 
@@ -64,6 +65,7 @@ const MODEL_OPTIONS = {
   "max-tokens": { type: "string" },
   "timeout-ms": { type: "string" },
   "context-length": { type: "string" },
+  reasoning: { type: "string" },
 } as const;
 
 function modelSelection(o: Record<string, string | boolean | undefined>): ModelSelection {
@@ -85,7 +87,14 @@ function modelSelection(o: Record<string, string | boolean | undefined>): ModelS
     maxTokens: num("max-tokens"),
     timeoutMs: num("timeout-ms"),
     contextLength: num("context-length"),
+    reasoning: reasoningFlag(str("reasoning")),
   };
+}
+
+function reasoningFlag(v: string | undefined): "on" | "off" | undefined {
+  if (v === undefined || v === "default") return undefined;
+  if (v === "on" || v === "off") return v;
+  throw new UsageError("--reasoning must be on, off or default");
 }
 
 const warn = (m: string) => console.log(` ! ${m}`);
@@ -166,10 +175,18 @@ async function cmdExplore(args: string[]) {
   console.log(
     ` Wrote ${out}${result.trace.status === "incomplete" ? " (incomplete)" : ""}   ` +
       `(${s.actions} actions, ${s.fragileLocators} fragile locators, ${s.modelCalls} model calls, ` +
-      `${s.rejections} rejected, ${(s.durationMs / 1000).toFixed(1)} s)`,
+      `${s.rejections} rejected, ${tokenSummary(s)}, ${(s.durationMs / 1000).toFixed(1)} s)`,
   );
   console.log(` Decision log: ${result.logPath}`);
   return result.trace.status === "complete" ? 0 : 1;
+}
+
+function tokenSummary(s: ExploreResult["stats"]): string {
+  if (s.modelCalls > 0 && s.uncountedCalls === s.modelCalls) return "tokens not reported by the model";
+  const n = (x: number) => x.toLocaleString("en-US");
+  const reasoning = s.reasoningTokens ? ` (${n(s.reasoningTokens)} reasoning)` : "";
+  const partial = s.uncountedCalls ? ` (${s.uncountedCalls} calls not counted)` : "";
+  return `${n(s.promptTokens)} in / ${n(s.completionTokens)} out tokens${reasoning}${partial}`;
 }
 
 async function cmdReplay(args: string[]) {
