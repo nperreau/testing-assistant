@@ -6,8 +6,9 @@ import type { ModelChoice, ProviderModels, PublicSettings, Settings } from "../s
 import type { RunMeta, SaveTest, TestDto, TestSummary } from "../src/server/workspace.ts";
 import type { Trace } from "../src/trace/trace.schema.ts";
 import type { DecisionLogEntry } from "../src/llm/log.ts";
+import type { StepDraft } from "../src/agent/draft-steps.ts";
 
-export type { UiEvent, ModelChoice, ProviderModels, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
+export type { StepDraft, UiEvent, ModelChoice, ProviderModels, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
 export type Provider = PublicSettings["providers"][number];
 
 const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="ui-token"]')?.content ?? "";
@@ -21,11 +22,12 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`/api/${path}`, {
     method,
     headers: { "x-ui-token": TOKEN, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
   });
   const text = await res.text();
   const data = text ? JSON.parse(text) : undefined;
@@ -41,6 +43,9 @@ export const api = {
   models: () => call<ProviderModels[]>("GET", "models"),
   checkProvider: (provider: Provider, apiKey?: string) => call<ProviderModels>("POST", "providers/check", { provider, apiKey }),
   saveSettings: (settings: Settings, apiKeys: Record<string, string>) => call<PublicSettings>("PUT", "settings", { settings, apiKeys }),
+  /** Turns pasted text into a draft of steps (not saved). Can take a while on local models. */
+  draftSteps: (text: string, choice: ModelChoice, baseURL: string | undefined, signal?: AbortSignal) =>
+    call<StepDraft & { warnings: string[] }>("POST", "draft-steps", { text, ...choice, baseURL }, signal),
   connectProvider: (url: string, name?: string, apiKey?: string) =>
     call<{ settings: PublicSettings; providerId: string; models: { id: string; detail?: string }[]; suggestedModel?: string }>(
       "POST",

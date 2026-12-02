@@ -265,12 +265,18 @@ export interface ModelChoice {
   model: string;
 }
 
-export function modelFor(choice: ModelChoice, settings: Settings, onWarning: (m: string) => void): DecisionModel {
+export function modelFor(
+  choice: ModelChoice,
+  settings: Settings,
+  onWarning: (m: string) => void,
+  /** Per-use changes, e.g. a larger output budget for writing steps. */
+  override: (sel: ModelSelection, p: Provider) => ModelSelection = (sel) => sel,
+): DecisionModel {
   // Test hook: the scripted fake model, e.g. { providerId: "scripted", model: "path/to/decisions.json" }.
   if (choice.providerId === "scripted") return new ScriptedModel(choice.model);
   const p = settings.providers.find((x) => x.id === choice.providerId);
   if (!p) throw new Error(`unknown provider "${choice.providerId}"`);
-  const sel: ModelSelection = {
+  const sel = override({
     provider: p.kind === "ollama" ? "ollama" : "openai-compatible",
     endpoint: p.endpoint,
     model: choice.model,
@@ -279,7 +285,7 @@ export function modelFor(choice: ModelChoice, settings: Settings, onWarning: (m:
     maxTokens: settings.maxTokens,
     contextLength: p.contextLength,
     apiKeyEnv: p.apiKeyEnv,
-  };
+  }, p);
   const m = createModel(sel, ConfigSchema.parse({}), { onWarning });
   // Name runs after the provider the user knows, not the backend preset.
   Object.defineProperty(m, "id", { value: `${p.name} · ${choice.model}` });

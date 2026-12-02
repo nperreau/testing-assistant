@@ -44,10 +44,10 @@ export function jsonSchemaFor(schema: ZodType): object {
   return s;
 }
 
-function responseFormat(strategy: ConcreteStrategy, schema: ZodType): ResponseFormat | undefined {
+function responseFormat(strategy: ConcreteStrategy, schema: ZodType, name: string): ResponseFormat | undefined {
   switch (strategy) {
     case "native-schema":
-      return { type: "json_schema", json_schema: { name: "next_action", schema: jsonSchemaFor(schema), strict: false } };
+      return { type: "json_schema", json_schema: { name, schema: jsonSchemaFor(schema), strict: false } };
     case "json-mode":
       return { type: "json_object" };
     case "prompt-only":
@@ -103,7 +103,20 @@ export class LlmDecisionModel implements DecisionModel {
     return this.decideWith(req.messages, req.schema);
   }
 
-  async decideWith(initial: ChatMessage[], schema: ZodType<Decision>): Promise<DecisionResult> {
+  async decideWith(messages: ChatMessage[], schema: ZodType<Decision>): Promise<DecisionResult> {
+    const { value, ...rest } = await this.askJson(messages, schema, { name: "next_action", what: "action", retryHint: "for the next action" });
+    return { decision: value, ...rest };
+  }
+
+  /**
+   * One JSON reply matching `schema`, with the same strategy fallbacks and retries as decisions.
+   * `what` names the object in retry feedback and errors ("action", "list of steps").
+   */
+  async askJson<T>(
+    initial: ChatMessage[],
+    schema: ZodType<T>,
+    labels: { name: string; what: string; retryHint?: string },
+  ): Promise<{ value: T; attempts: DecisionAttempt[]; latencyMs: number; usage: { promptTokens: number; completionTokens: number } }> {
     const started = Date.now();
     const attempts: DecisionAttempt[] = [];
     let messages = initial;
@@ -113,7 +126,7 @@ export class LlmDecisionModel implements DecisionModel {
     for (let attempt = 0; attempt <= this.maxRetries; ) {
       let reply;
       try {
-        reply = await this.backend.chat(messages, responseFormat(this.strategy, schema));
+        reply = await this.backend.chat(messages, responseFormat(this.strategy, schema, labels.name));
       } catch (e) {
         const next = STEP_DOWN[this.strategy];
         // Step down only when the server objects to the JSON format option, not to e.g. a prompt
@@ -138,7 +151,7 @@ export class LlmDecisionModel implements DecisionModel {
         if (parsed.success) {
           attempts.push({ raw: reply.content });
           return {
-            decision: parsed.data,
+            value: parsed.data,
             attempts,
             latencyMs: Date.now() - started,
             usage: { promptTokens, completionTokens },
@@ -157,11 +170,11 @@ export class LlmDecisionModel implements DecisionModel {
         { role: "assistant", content: reply.content },
         {
           role: "user",
-          content: `That reply was not a valid action: ${error}\nReply with exactly one JSON object for the next action.`,
+          content: `That reply was not a valid ${labels.what}: ${error}\nReply with exactly one JSON object${labels.retryHint ? ` ${labels.retryHint}` : ""}.`,
         },
       ];
     }
 
-    throw new ModelError(`no valid action after ${attempts.length} attempts: ${attempts.at(-1)?.error}`, attempts);
+    throw new ModelError(`no valid ${labels.what} after ${attempts.length} attempts: ${attempts.at(-1)?.error}`, attempts);
   }
 }

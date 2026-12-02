@@ -3,6 +3,7 @@ import { api, type DecisionLogEntry, type ModelChoice, type ProviderModels, type
 import { describeAction, locatorCode, timeAgo } from "../describe.ts";
 import { Modal } from "./Modal.tsx";
 import { ConnectDialog } from "./Connect.tsx";
+import { CHOICE_KEY, fromKey, keyOf, modelGroups, savedChoice } from "../models.ts";
 
 type TraceAction = Trace["steps"][number]["actions"][number];
 type ActionEvent = Extract<UiEvent, { type: "action" }>;
@@ -21,13 +22,7 @@ interface Props {
   onError(e: unknown): void;
 }
 
-const keyOf = (c: ModelChoice) => `${c.providerId}::${c.model}`;
 const ADD_LINK = "__add_link__";
-const CHOICE_KEY = "testing-assistant.model";
-const fromKey = (k: string): ModelChoice => {
-  const i = k.indexOf("::");
-  return { providerId: k.slice(0, i), model: k.slice(i + 2) };
-};
 
 export function Chat(props: Props) {
   const { testId, settings, models, activeRun } = props;
@@ -36,9 +31,7 @@ export function Chat(props: Props) {
   const [events, setEvents] = useState<UiEvent[]>([]);
   const [live, setLive] = useState(false);
   // The picked model stays picked across tests and reloads (falls back to the last model run).
-  const [choice, setChoiceState] = useState<string>(
-    () => localStorage.getItem(CHOICE_KEY) ?? (settings.lastModel ? keyOf(settings.lastModel) : ""),
-  );
+  const [choice, setChoiceState] = useState<string>(() => savedChoice(settings));
   const setChoice = (k: string) => {
     setChoiceState(k);
     if (k) localStorage.setItem(CHOICE_KEY, k);
@@ -97,19 +90,7 @@ export function Chat(props: Props) {
   }, [events]);
 
   // Pick a default model once the list arrives.
-  const options = useMemo(() => {
-    const out: { group: string; items: { key: string; label: string }[]; error?: string }[] = [];
-    for (const pm of models ?? []) {
-      const p = settings.providers.find((x) => x.id === pm.providerId);
-      if (!p) continue;
-      out.push({
-        group: p.name,
-        error: pm.ok ? undefined : pm.error,
-        items: pm.models.map((m) => ({ key: keyOf({ providerId: p.id, model: m.id }), label: m.detail ? `${m.id}  (${m.detail})` : m.id })),
-      });
-    }
-    return out;
-  }, [models, settings.providers]);
+  const options = useMemo(() => modelGroups(models, settings), [models, settings]);
   // A model chosen through "Add an API link" waits until the refreshed list contains it.
   const pinned = useRef<string | null>(null);
   useEffect(() => {

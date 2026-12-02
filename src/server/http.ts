@@ -13,10 +13,15 @@ import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import { build } from "esbuild";
 import { ZodError } from "zod";
+import { draftBudget, draftSteps, MAX_DRAFT_TEXT } from "../agent/draft-steps.ts";
+import { ConfigError } from "../config.ts";
+import { ProviderError } from "../llm/backends/openai-compatible.ts";
+import { LlmDecisionModel } from "../llm/decide.ts";
 import { EndpointError } from "../llm/endpoint.ts";
+import { ModelError } from "../llm/types.ts";
 import { TestFileError } from "../testfile.ts";
 import { Busy, type RunManager } from "./runs.ts";
-import { ConnectError, connectLink, listModels, ProviderSchema, type SettingsStore } from "./settings.ts";
+import { ConnectError, connectLink, listModels, modelFor, ProviderSchema, type SettingsStore } from "./settings.ts";
 import { NotFound, ValidationError, type Workspace } from "./workspace.ts";
 
 const WEB_DIR = fileURLToPath(new URL("../../web/", import.meta.url));
@@ -158,6 +163,22 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       return json(res, 200, await connectLink(settings, body.url ?? "", body.name, body.apiKey));
     }
 
+    if (a === "draft-steps" && method === "POST") {
+      const body = (await readJson(req)) as { text?: string; providerId?: string; model?: string; baseURL?: string };
+      const text = (body.text ?? "").trim();
+      if (!text) throw new HttpError(400, "paste the text to turn into steps");
+      if (text.length > MAX_DRAFT_TEXT) throw new HttpError(400, `the text is too long (${text.length} characters, at most ${MAX_DRAFT_TEXT})`);
+      if (!body.providerId || !body.model) throw new HttpError(400, "choose a model first");
+      const warnings: string[] = [];
+      const model = modelFor({ providerId: body.providerId, model: body.model }, settings.get(), (w) => warnings.push(w), (sel) => ({
+        ...sel,
+        ...draftBudget(text, sel),
+      }));
+      if (!(model instanceof LlmDecisionModel)) throw new HttpError(400, "this model can't write steps");
+      const draft = await draftSteps(model, text, body.baseURL);
+      return json(res, 200, { ...draft, warnings });
+    }
+
     if (a === "settings" && method === "PUT") {
       const body = (await readJson(req)) as { settings: unknown; apiKeys?: Record<string, string> };
       return json(res, 200, settings.save(body.settings, body.apiKeys ?? {}));
@@ -231,8 +252,9 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       const status =
         e instanceof HttpError ? e.status
         : e instanceof NotFound ? 404
-        : e instanceof ValidationError || e instanceof ZodError || e instanceof TestFileError || e instanceof ConnectError || e instanceof EndpointError ? 400
+        : e instanceof ValidationError || e instanceof ZodError || e instanceof TestFileError || e instanceof ConnectError || e instanceof EndpointError || e instanceof ConfigError ? 400
         : e instanceof Busy ? 409
+        : e instanceof ModelError || e instanceof ProviderError ? 502
         : 500;
       const message = e instanceof ZodError ? e.issues.map((i) => i.message).join("; ") : (e as Error).message;
       json(res, status, { error: message });

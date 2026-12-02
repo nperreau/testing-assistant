@@ -311,3 +311,20 @@ code.locator.small { display: block; margin-top: 2px; font-size: 11.5px; backgro
 @media (max-width: 1150px) {
   .app { grid-template-columns: 210px 1fr 1fr; }
 }
+
+/* write steps from text */
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.section-head .btn { color: var(--accent); }
+.paste-text { field-sizing: fixed; height: min(320px, 40vh); overflow: auto; resize: vertical; font-size: 13px; line-height: 1.5; }
+.draft-row { display: flex; align-items: flex-end; gap: 12px; }
+.draft-row .field { flex: 0 1 380px; }
+.draft-row > .muted { margin-left: auto; padding-bottom: 10px; }
+.notice.bad { background: var(--bad-soft); color: var(--bad); }
+.notice.skipped { background: var(--panel-2); color: var(--muted); display: block; }
+.notice.skipped ul { margin: 6px 0 0; padding-left: 18px; }
+.draft-option { display: flex; margin: 4px 0; }
+.draft-steps { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.draft-steps li { display: grid; grid-template-columns: 26px 1fr auto; gap: 8px; align-items: start; }
+.draft-steps .icon { margin-top: 4px; }
+.draft-vars { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-direction: column; gap: 4px; }
+.draft-vars li { display: flex; gap: 10px; align-items: baseline; }

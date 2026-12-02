@@ -162,6 +162,8 @@ function App() {
             saving={saving}
             error={saveError}
             advanced={test.advanced}
+            settings={state.settings}
+            models={models}
             onSave={() => void save()}
             onDelete={() => void remove()}
           />
