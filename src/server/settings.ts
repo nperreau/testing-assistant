@@ -37,6 +37,8 @@ export const SettingsSchema = z.object({
   maxActionsPerStep: z.number().int().min(1).max(30).default(8),
   /** Fail a step after this many attempts in a row that didn't work. */
   maxFailuresInARow: z.number().int().min(1).max(30).default(4),
+  /** How long a page may take to load on "goto", seconds. */
+  pageLoadTimeout: z.number().int().min(1).max(600).default(30),
   headed: z.boolean().default(false),
   /** Browser: "chrome", "msedge", "firefox", "webkit", or "" for the bundled Chromium. */
   channel: z.string().default("chrome"),

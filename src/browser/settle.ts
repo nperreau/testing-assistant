@@ -51,7 +51,11 @@ export async function settle(page: Page, opts: SettleOptions = DEFAULT_SETTLE) {
   await page.waitForTimeout(100);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await page.waitForLoadState("load", { timeout: opts.maxMs * 3 });
+      // A page whose "load" never comes (a slow image, a long poll) is still usable: stop waiting
+      // for it instead of failing the action.
+      await page.waitForLoadState("load", { timeout: opts.maxMs * 3 }).catch((e: unknown) => {
+        if (!(e instanceof Error && e.name === "TimeoutError")) throw e;
+      });
       await domQuiet(page, opts);
       return;
     } catch (e) {

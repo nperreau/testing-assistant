@@ -118,6 +118,19 @@ async function handle(req: IncomingMessage, res: ServerResponse, state: State) {
     return send(res, 200, layout("Intranet", `<h1>Intranet</h1><p>Signed in as ${esc(user)}</p>`, false));
   }
 
+  // Slow pages, for timeouts: /slow answers after ?ms=; /slow-load answers at once but its "load"
+  // event waits for an image served by /slow.
+  if (req.method === "GET" && path === "/slow") {
+    const ms = Math.min(Number(url.searchParams.get("ms")) || 0, 30_000);
+    await new Promise((r) => setTimeout(r, ms));
+    if (res.destroyed) return;
+    return send(res, 200, layout("Slow page", `<h1>Slow page</h1><p>Answered after ${ms} ms</p>`, false));
+  }
+  if (req.method === "GET" && path === "/slow-load") {
+    const ms = Math.min(Number(url.searchParams.get("ms")) || 0, 30_000);
+    return send(res, 200, layout("Slow load", `<h1>Slow load</h1><img alt="" src="/slow?ms=${ms}">`, false));
+  }
+
   if (req.method === "GET" && (path === "/" || path === "/login")) {
     return sid ? redirect(res, "/dashboard") : send(res, 200, loginPage());
   }
@@ -251,7 +264,12 @@ export function startSite(port = 0): Promise<RunningSite> {
       resolve({
         url: `http://127.0.0.1:${actual}`,
         reset: () => (state = freshState()),
-        close: () => new Promise((r) => server.close(() => r())),
+        close: () =>
+          new Promise((r) => {
+            server.close(() => r());
+            // Don't wait for a /slow answer still pending.
+            server.closeAllConnections();
+          }),
       });
     });
   });

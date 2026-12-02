@@ -14,10 +14,20 @@ export interface ExecContext {
   values: Record<string, string>;
   /** Timeout for assertions, ms. */
   assertTimeout: number;
+  /** Timeout for a goto to get the page (its HTML, not every image or script), ms. Default 30000. */
+  navigationTimeout?: number;
 }
+
+export const DEFAULT_NAVIGATION_TIMEOUT = 30_000;
 
 export class VerifyError extends Error {}
 export class SetupError extends Error {}
+/** A goto that took too long. The site may just be slow (cold start, sign-in), so trying again is fine. */
+export class LoadTimeoutError extends Error {}
+
+function isTimeout(e: unknown): boolean {
+  return e instanceof Error && e.name === "TimeoutError";
+}
 
 /** The site itself can't be reached: an environment problem, not something the model can fix. */
 export function isSiteUnreachable(e: unknown): boolean {
@@ -66,8 +76,17 @@ export async function execute(ctx: ExecContext, action: TraceAction): Promise<vo
   switch (action.type) {
     case "goto": {
       const url = resolveUrl(sub(action.url), ctx.baseURL);
-      await page.goto(url).catch((e: unknown) => {
-        throw isSiteUnreachable(e) ? new SetupError(`can't reach ${url}: ${shortError(e, 1)}. Is the site running?`) : e;
+      const timeout = ctx.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT;
+      // Only wait for the HTML: settle() then waits for the rest ("load") without failing the action
+      // when a slow image or script never finishes.
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout }).catch((e: unknown) => {
+        if (isSiteUnreachable(e)) throw new SetupError(`can't reach ${url}: ${shortError(e, 1)}. Is the site running?`);
+        if (!isTimeout(e)) throw e;
+        // Already on the page, still loading: settle() waits for the rest.
+        if (page.url() !== "about:blank" && urlMatches(page.url(), url, ctx.baseURL)) return;
+        throw new LoadTimeoutError(
+          `the page ${action.url} didn't load within ${timeout / 1000}s; the site may just be slow, so the same goto can be tried again`,
+        );
       });
       return;
     }

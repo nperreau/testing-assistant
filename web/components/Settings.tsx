@@ -172,6 +172,10 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
                 <span>Max failures in a row</span>
                 <input type="number" min={1} max={30} value={s.maxFailuresInARow} onChange={(e) => setS({ ...s, maxFailuresInARow: Number(e.target.value) || 4 })} />
               </label>
+              <label className="field narrow" title="How long a page may take to load before the attempt counts as failed">
+                <span>Page load timeout (s)</span>
+                <input type="number" min={1} max={600} value={s.pageLoadTimeout} onChange={(e) => setS({ ...s, pageLoadTimeout: Number(e.target.value) || 30 })} />
+              </label>
             </div>
             <label className="check">
               <input type="checkbox" checked={s.requireReason} onChange={(e) => setS({ ...s, requireReason: e.target.checked })} />

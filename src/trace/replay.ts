@@ -21,6 +21,7 @@ export interface ReplayOptions {
   saveStatePath?: string;
   actionTimeout?: number;
   assertTimeout?: number;
+  navigationTimeout?: number;
   settle?: SettleOptions;
   onAction?: (actionId: string) => void;
 }
@@ -39,7 +40,7 @@ export async function replay(trace: Trace, opts: ReplayOptions): Promise<ReplayR
   });
   context.setDefaultTimeout(opts.actionTimeout ?? 5000);
   const page = await context.newPage();
-  const ctx: ExecContext = { page, baseURL, values: opts.values, assertTimeout: opts.assertTimeout ?? 5000 };
+  const ctx: ExecContext = { page, baseURL, values: opts.values, assertTimeout: opts.assertTimeout ?? 5000, navigationTimeout: opts.navigationTimeout };
 
   let current = "setup";
   try {

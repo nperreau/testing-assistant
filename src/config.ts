@@ -79,6 +79,8 @@ export const ConfigSchema = z.object({
   maxActionsPerStep: z.number().int().positive().default(8),
   /** Fail a step after this many attempts in a row that didn't work. */
   maxFailuresInARow: z.number().int().positive().default(4),
+  /** How long a page may take to load on "goto", ms. */
+  navigationTimeout: z.number().int().positive().default(30_000),
   /** Require a "reason" before every action. Overridable per model. */
   requireReason: z.boolean().default(false),
   defaultModel: z.string().optional(),

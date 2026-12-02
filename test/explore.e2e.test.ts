@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { startSite, type RunningSite } from "../bench/site/server.ts";
-import { explore, type ExploreEvent } from "../src/agent/explore.ts";
+import { explore, type ExploreEvent, type ExploreOptions } from "../src/agent/explore.ts";
 import { launchBrowser } from "../src/browser/launch.ts";
 import { synthesizeTarget } from "../src/browser/locators.ts";
 import { refLocator } from "../src/browser/refs.ts";
@@ -32,7 +32,7 @@ beforeAll(async () => {
 });
 afterAll(async () => site?.close());
 
-async function run(testFile: string, decisions: string, load: LoadOptions = {}, extra: { maxSnapshotTokens?: number; assertTimeout?: number } = {}) {
+async function run(testFile: string, decisions: string, load: LoadOptions = {}, extra: Partial<ExploreOptions> = {}) {
   const t = loadTest(testFile, { baseURL: site.url, ...load });
   const events: ExploreEvent[] = [];
   const result = await explore({
@@ -305,6 +305,76 @@ steps:
       `Tried for this step and didn't work (don't repeat these):\n- assert visible "Nope" → no element contains the text "Nope"\n- assert text "Nope" → a "text" assertion needs "ref" and "expected"`,
     );
     expect(prompts[2]).toMatch(/Reply with a different action for the current step, or \{"action":"fail"/);
+  });
+
+  test("a goto gets the page-load timeout, not the shorter action timeout", async () => {
+    const { y, d } = writeCase(
+      "slow-goto",
+      `name: Slow goto
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /slow?ms=1000
+`,
+      { steps: { s1: [{ action: "goto", url: "/slow?ms=1000" }, { action: "done" }] } },
+    );
+    const r = await run(y, d, {}, { actionTimeout: 300, navigationTimeout: 5000 });
+    expect(r.stats.rejections).toBe(0);
+    expect(r.trace.status).toBe("complete");
+  });
+
+  test("a goto that timed out may be tried again (a slow site, as seen with a real one)", async () => {
+    const { y, d } = writeCase(
+      "goto-timeout",
+      `name: Goto timeout
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /slow?ms=1500
+`,
+      {
+        steps: {
+          s1: [
+            { action: "goto", url: "/slow?ms=1500" },
+            { action: "done" },
+            { action: "done" },
+            { action: "goto", url: "/slow?ms=1500" },
+            { action: "done" },
+          ],
+        },
+      },
+    );
+    const r = await run(y, d, {}, { navigationTimeout: 300 });
+    const rejected = r.events.filter((e) => e.type === "rejected").map((e) => (e as { message: string }).message);
+    expect(rejected).toEqual([
+      "the page /slow?ms=1500 didn't load within 0.3s; the site may just be slow, so the same goto can be tried again",
+      // "done" is refused while the last action failed, and the message doesn't pile up.
+      "the last action failed (the page /slow?ms=1500 didn't load within 0.3s; the site may just be slow, so the same goto can be tried again); fix it, or reply with \"fail\" if the step can't be done",
+      "the last action failed (the page /slow?ms=1500 didn't load within 0.3s; the site may just be slow, so the same goto can be tried again); fix it, or reply with \"fail\" if the step can't be done",
+    ]);
+    // The same goto again was not refused.
+    expect(r.trace.steps[0]!.status).toBe("passed");
+    expect(r.trace.steps[0]!.actions.map((a) => a.type)).toEqual(["goto"]);
+  });
+
+  test("a page whose load event never comes is used anyway", async () => {
+    const { y, d } = writeCase(
+      "slow-load",
+      `name: Slow load
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /slow-load?ms=5000
+  - Check the heading says "Slow load"
+`,
+      {
+        steps: {
+          s1: [{ action: "goto", url: "/slow-load?ms=5000" }, { action: "done" }],
+          s2: [{ action: "assert", kind: "text", target: { role: "heading", name: "Slow load" }, expected: "Slow load" }, { action: "done" }],
+        },
+      },
+    );
+    // "load" waits for an image that takes 5 s; settle gives up on it after 3 × 200 ms.
+    const r = await run(y, d, {}, { settle: { quietMs: 100, maxMs: 200 } });
+    expect(r.stats.rejections).toBe(0);
+    expect(r.trace.status).toBe("complete");
   });
 
   test("a step the model calls done without any action passes, with a warning", async () => {

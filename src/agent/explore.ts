@@ -12,7 +12,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { launchBrowser } from "../browser/launch.ts";
 import { LocatorError, synthesizeTarget, textTarget } from "../browser/locators.ts";
-import { execute, runSetup, shortError, VerifyError, type ExecContext } from "../browser/perform.ts";
+import { execute, LoadTimeoutError, runSetup, shortError, VerifyError, type ExecContext } from "../browser/perform.ts";
 import { RefError, resolveRef } from "../browser/refs.ts";
 import { diff, DEFAULT_SETTLE, hasEffect, navigationWatcher, observe, settle, type SettleOptions } from "../browser/settle.ts";
 import { describe, isInIframe, renderSnapshotWithInfo, takeSnapshot, type Snapshot } from "../browser/snapshot.ts";
@@ -128,6 +128,8 @@ export interface ExploreOptions {
   testIdAttribute?: string;
   actionTimeout?: number;
   assertTimeout?: number;
+  /** How long a goto may take to get the page, ms (default 30000). */
+  navigationTimeout?: number;
   settle?: SettleOptions;
   runsDir?: string;
   onEvent?: (e: ExploreEvent) => void;
@@ -158,6 +160,8 @@ export interface ExploreResult {
 
 /** A problem with the model's proposed action. Goes back to the model as "Last error". */
 class HarnessError extends Error {}
+/** A failure that may pass when the same action is tried again (a page that loaded too slowly). */
+class RetryableError extends HarnessError {}
 
 const FILL_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"]);
 const SELECT_ROLES = new Set(["combobox", "listbox"]);
@@ -250,6 +254,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       baseURL: test.file.baseURL,
       values: test.values,
       assertTimeout: opts.assertTimeout ?? 5000,
+      navigationTimeout: opts.navigationTimeout,
     };
 
     let stopped = false;
@@ -261,6 +266,8 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
 
       const done: string[] = [];
       let lastError: string | undefined;
+      /** Why the last action failed, until one works ("done" is refused meanwhile). */
+      let actionError: string | undefined;
       /** Attempts that failed since the last action that worked, so the model doesn't go back to them. */
       const failed: { attempted: string; error: string }[] = [];
       let failuresInARow = 0;
@@ -370,9 +377,9 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         }
 
         if (decision.action === "done") {
-          if (lastError !== undefined) {
+          if (actionError !== undefined) {
             // The previous action failed; "done" now would record a step that didn't happen.
-            lastError = `the last action failed (${lastError.split("\n")[0]}); fix it, or reply with "fail" if the step can't be done`;
+            lastError = `the last action failed (${firstLine(actionError)}); fix it, or reply with "fail" if the step can't be done`;
             stats.rejections++;
             emit({ type: "rejected", stepId: step.id, message: lastError, attempted: "done", decision: decisionIndex });
             continue;
@@ -422,6 +429,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           const nav = navigationWatcher(page);
           try {
             await execute(ctx, action).catch((e: unknown) => {
+              if (e instanceof LoadTimeoutError) throw new RetryableError(e.message);
               throw isActionFailure(e) ? new HarnessError(shortError(e)) : e;
             });
             await settle(page, settleOpts);
@@ -443,6 +451,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           done.push(summary);
           last = { key, effect: hasEffect(observed) };
           lastError = undefined;
+          actionError = undefined;
           // The page may have changed: earlier failures say nothing about it any more.
           failed.length = 0;
           failuresInARow = 0;
@@ -461,9 +470,12 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           });
         } catch (e) {
           if (!(e instanceof HarnessError)) throw e;
-          lastError = redactor.redact(shortError(e));
+          lastError = actionError = redactor.redact(shortError(e));
           stats.rejections++;
-          if (!failed.some((f) => f.attempted === attempted)) failed.push({ attempted, error: firstLine(lastError) });
+          // A timeout may pass on the next try: don't forbid repeating it (it still counts below).
+          if (!(e instanceof RetryableError) && !failed.some((f) => f.attempted === attempted)) {
+            failed.push({ attempted, error: firstLine(lastError) });
+          }
           failuresInARow++;
           emit({
             type: "rejected",
@@ -510,6 +522,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         saveStatePath: test.saveStatePath,
         actionTimeout: opts.actionTimeout,
         assertTimeout: opts.assertTimeout,
+        navigationTimeout: opts.navigationTimeout,
         settle: settleOpts,
       });
       trace.replay = result;

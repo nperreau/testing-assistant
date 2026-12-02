@@ -121,6 +121,7 @@ export class RunManager {
           maxSnapshotTokens: this.opts.config.maxSnapshotTokens,
           maxActionsPerStep: s.maxActionsPerStep,
           maxFailuresInARow: s.maxFailuresInARow,
+          navigationTimeout: s.pageLoadTimeout * 1000,
           requireReason: model.requireReason ?? s.requireReason,
           runsDir: this.ws.runsDir(testId),
           onEvent: push,

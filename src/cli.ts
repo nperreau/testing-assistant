@@ -174,6 +174,7 @@ async function cmdExplore(args: string[]) {
     maxSnapshotTokens: config.maxSnapshotTokens,
     maxActionsPerStep: config.maxActionsPerStep,
     maxFailuresInARow: config.maxFailuresInARow,
+    navigationTimeout: config.navigationTimeout,
     requireReason: model.requireReason ?? config.requireReason,
     testIdAttribute: config.testIdAttribute,
     onEvent: render,
@@ -368,6 +369,7 @@ async function cmdBench(args: string[]) {
       maxSnapshotTokens: config.maxSnapshotTokens,
       maxActionsPerStep: config.maxActionsPerStep,
       maxFailuresInARow: config.maxFailuresInARow,
+      navigationTimeout: config.navigationTimeout,
     });
     writeFileSync(join(outDir, "results.json"), JSON.stringify(results, null, 2));
     report = e2eReport(results, { started: started.toISOString(), cases, runsPerCase: runs });
