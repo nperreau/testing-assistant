@@ -60,9 +60,21 @@ export type OnDelta = (d: ChatDelta) => void;
 export interface ChatBackend {
   /**
    * With `onDelta`, the reply is streamed and each piece reported as it arrives (when the server
-   * can stream); the returned reply is the same either way.
+   * can stream); the returned reply is the same either way. `signal` cancels the request, even
+   * mid-reply: the call then throws an AbortError (not a ProviderError).
    */
-  chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta): Promise<ChatReply>;
+  chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta, signal?: AbortSignal): Promise<ChatReply>;
+}
+
+/** The request's own time limit, plus the caller's cancel signal if any. */
+export function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
+}
+
+/** The caller cancelled (not a timeout, not the server). */
+export function isAbort(e: unknown, signal?: AbortSignal): boolean {
+  return !!signal?.aborted && (e as Error)?.name !== "TimeoutError";
 }
 
 export class OpenAICompatibleBackend implements ChatBackend {
@@ -77,11 +89,11 @@ export class OpenAICompatibleBackend implements ChatBackend {
     return `${this.opts.endpoint.replace(/\/+$/, "")}/chat/completions`;
   }
 
-  async chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta): Promise<ChatReply> {
+  async chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta, signal?: AbortSignal): Promise<ChatReply> {
     const switchFields = this.opts.reasoning && !this.reasoningRefused ? openAiReasoningFields(this.opts.endpoint, this.opts.reasoning) : undefined;
     const stream = onDelta && !this.streamingRefused ? onDelta : undefined;
     try {
-      return await this.send(messages, responseFormat, switchFields, stream);
+      return await this.send(messages, responseFormat, switchFields, stream, signal);
     } catch (e) {
       if (!(e instanceof HttpError)) throw e;
       if (switchFields && refusesReasoning(e)) {
@@ -89,12 +101,12 @@ export class OpenAICompatibleBackend implements ChatBackend {
         this.opts.onWarning?.(
           `${this.opts.model} doesn't accept the reasoning switch (${e.body.slice(0, 160)}); running with the model's default instead`,
         );
-        return this.chat(messages, responseFormat, onDelta);
+        return this.chat(messages, responseFormat, onDelta, signal);
       }
       if (stream && (e.status === 400 || e.status === 422) && /stream/i.test(e.body)) {
         this.streamingRefused = true;
         this.opts.onWarning?.(`${this.opts.endpoint} doesn't stream replies; each answer will show once it is complete`);
-        return this.chat(messages, responseFormat, onDelta);
+        return this.chat(messages, responseFormat, onDelta, signal);
       }
       throw e;
     }
@@ -112,6 +124,7 @@ export class OpenAICompatibleBackend implements ChatBackend {
     responseFormat: ResponseFormat | undefined,
     switchFields: Record<string, unknown> | undefined,
     onDelta: OnDelta | undefined,
+    signal: AbortSignal | undefined,
   ): Promise<ChatReply> {
     const body: Record<string, unknown> = {
       model: this.opts.model,
@@ -135,10 +148,11 @@ export class OpenAICompatibleBackend implements ChatBackend {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.opts.timeoutMs),
+        signal: requestSignal(this.opts.timeoutMs, signal),
       });
     } catch (e) {
       const err = e as Error & { cause?: { code?: string } };
+      if (isAbort(e, signal)) throw e;
       if (err.name === "TimeoutError") throw this.timeoutError();
       throw new ProviderError(
         `cannot reach ${this.opts.endpoint} (${err.cause?.code ?? err.message}). Is the server running?`,

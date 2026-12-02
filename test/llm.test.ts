@@ -556,4 +556,112 @@ describe("explore through an OpenAI-compatible server", () => {
     }
     expect(r.stats.promptTokens).toBe(100 * r.stats.modelCalls);
   });
+
+  test("Stop while the model is writing cuts its reply off and ends the run as stopped", async () => {
+    const hang = await hangingServer();
+    try {
+      const t = loadTest(join(import.meta.dirname, "..", "bench", "cases", "login.yaml"), {
+        baseURL: site.url,
+        saveStatePath: join(mkdtempSync(join(tmpdir(), "explorer-llm-")), "state.json"),
+      });
+      // A long time limit: only Stop can end this reply.
+      const m = createModel(
+        { provider: "openai-compatible", endpoint: hang.endpoint, model: "fake-7b", json: "prompt-only" },
+        ConfigSchema.parse({ timeoutMs: 60_000 }),
+      );
+      const stop = new AbortController();
+      const events: ExploreEvent[] = [];
+      const r = await explore({
+        test: t,
+        model: m,
+        channel: loadConfig().browser.channel,
+        runsDir: join(tmpdir(), "explorer-llm-runs"),
+        streamReplies: true,
+        signal: stop.signal,
+        onEvent: (e) => {
+          events.push(e);
+          if (e.type === "thinking") stop.abort();
+        },
+      });
+      await hang.closed;
+      expect(r.trace.status).toBe("incomplete");
+      expect(r.trace.steps[0]).toMatchObject({ status: "failed", failure: "stopped by the user" });
+      expect(r.trace.steps.slice(1).every((s) => s.status === "not-run")).toBe(true);
+      expect(events.some((e) => e.type === "decided")).toBe(false);
+    } finally {
+      await hang.close();
+    }
+  });
+});
+
+// ---------- Stop while a reply streams in ----------
+
+/** A server that starts a streamed reply and never finishes it. `closed` settles when the client hangs up. */
+async function hangingServer() {
+  let hungUp!: () => void;
+  const closed = new Promise<void>((r) => (hungUp = r));
+  const srv = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      if (req.url === "/api/chat") {
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        res.write(JSON.stringify({ message: { role: "assistant", content: "", thinking: "Let me look" }, done: false }) + "\n");
+      } else {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { reasoning_content: "Let me look" }, finish_reason: null }] })}\n\n`);
+      }
+      res.on("close", hungUp);
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const port = (srv.address() as AddressInfo).port;
+  return {
+    endpoint: `http://127.0.0.1:${port}/v1`,
+    closed,
+    close: () => new Promise<void>((r) => (srv.closeAllConnections(), srv.close(() => r()))),
+  };
+}
+
+describe("cancelling a reply", () => {
+  const cases = {
+    "openai-compatible": (endpoint: string) =>
+      new LlmDecisionModel("fake", new OpenAICompatibleBackend({ endpoint, model: "fake-7b", temperature: 0, maxTokens: 256, timeoutMs: 60_000 }), {
+        strategy: "prompt-only",
+      }),
+    ollama: (endpoint: string) =>
+      createModel({ provider: "ollama", model: "x", endpoint, json: "prompt-only" }, ConfigSchema.parse({ timeoutMs: 60_000 })) as LlmDecisionModel,
+  };
+  for (const [name, make] of Object.entries(cases)) {
+    test(`${name}: aborting mid-reply rejects at once with an AbortError and drops the connection`, async () => {
+      const hang = await hangingServer();
+      try {
+        const stop = new AbortController();
+        const seen: DecisionProgress[] = [];
+        const started = Date.now();
+        const err = await make(hang.endpoint)
+          .decideWith(messages, DecisionSchema, (p) => (seen.push(p), stop.abort()), stop.signal)
+          .catch((e: unknown) => e);
+        expect((err as Error).name).toBe("AbortError");
+        expect(err).not.toBeInstanceOf(ProviderError);
+        expect(err).not.toBeInstanceOf(ModelError);
+        expect(seen[0]).toMatchObject({ reasoning: "Let me look" });
+        await hang.closed;
+        expect(Date.now() - started).toBeLessThan(5000);
+      } finally {
+        await hang.close();
+      }
+    });
+
+    test(`${name}: aborting before the request is sent never reaches the server`, async () => {
+      const hang = await hangingServer();
+      try {
+        const err = await make(hang.endpoint)
+          .decideWith(messages, DecisionSchema, undefined, AbortSignal.abort())
+          .catch((e: unknown) => e);
+        expect((err as Error).name).toBe("AbortError");
+      } finally {
+        await hang.close();
+      }
+    });
+  }
 });

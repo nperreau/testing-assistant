@@ -7,7 +7,7 @@
  * API takes `options.num_ctx` per request.
  */
 import type { ChatMessage, Reasoning } from "../types.ts";
-import { HttpError, lines, ProviderError, refusesReasoning, type ChatBackend, type ChatReply, type OnDelta, type ResponseFormat } from "./openai-compatible.ts";
+import { HttpError, isAbort, lines, ProviderError, refusesReasoning, requestSignal, type ChatBackend, type ChatReply, type OnDelta, type ResponseFormat } from "./openai-compatible.ts";
 
 interface OllamaChunk {
   message?: { content?: string; thinking?: string };
@@ -44,15 +44,15 @@ export class OllamaBackend implements ChatBackend {
     return `${this.opts.endpoint.replace(/\/+$/, "").replace(/\/(v1|api)$/, "")}/api/chat`;
   }
 
-  async chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta): Promise<ChatReply> {
+  async chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta, signal?: AbortSignal): Promise<ChatReply> {
     const think = this.opts.reasoning && !this.reasoningRefused ? this.opts.reasoning === "on" : undefined;
     try {
-      return await this.send(messages, responseFormat, think, onDelta);
+      return await this.send(messages, responseFormat, think, onDelta, signal);
     } catch (e) {
       if (think === undefined || !(e instanceof HttpError) || !refusesReasoning(e)) throw e;
       this.reasoningRefused = true;
       this.opts.onWarning?.(`${this.opts.model} can't switch reasoning ${this.opts.reasoning} (${errorText(e.body)}); running with the model's default instead`);
-      return this.send(messages, responseFormat, undefined, onDelta);
+      return this.send(messages, responseFormat, undefined, onDelta, signal);
     }
   }
 
@@ -60,7 +60,13 @@ export class OllamaBackend implements ChatBackend {
     return new ProviderError(`${this.opts.model} did not answer within ${this.opts.timeoutMs / 1000} s (raise timeoutMs if the model is just slow)`);
   }
 
-  private async send(messages: ChatMessage[], responseFormat: ResponseFormat | undefined, think: boolean | undefined, onDelta?: OnDelta): Promise<ChatReply> {
+  private async send(
+    messages: ChatMessage[],
+    responseFormat: ResponseFormat | undefined,
+    think: boolean | undefined,
+    onDelta: OnDelta | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<ChatReply> {
     const options: Record<string, unknown> = {
       num_ctx: this.opts.contextLength,
       num_predict: this.opts.maxTokens,
@@ -78,10 +84,11 @@ export class OllamaBackend implements ChatBackend {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.opts.timeoutMs),
+        signal: requestSignal(this.opts.timeoutMs, signal),
       });
     } catch (e) {
       const err = e as Error & { cause?: { code?: string } };
+      if (isAbort(e, signal)) throw e;
       if (err.name === "TimeoutError") throw this.timeoutError();
       throw new ProviderError(`cannot reach Ollama at ${this.opts.endpoint} (${err.cause?.code ?? err.message}). Is it running?`);
     }

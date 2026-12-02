@@ -178,7 +178,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
         ...draftBudget(text, sel),
       }));
       if (!(model instanceof LlmDecisionModel)) throw new HttpError(400, "this model can't write steps");
-      const draft = await draftSteps(model, text, body.baseURL);
+      // The dialog's Stop drops the request: stop the model too instead of letting it finish unread.
+      const gone = new AbortController();
+      res.on("close", () => {
+        if (!res.writableEnded) gone.abort();
+      });
+      const draft = await draftSteps(model, text, body.baseURL, gone.signal);
       return json(res, 200, { ...draft, warnings });
     }
 

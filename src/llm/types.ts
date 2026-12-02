@@ -32,6 +32,8 @@ export interface DecisionRequest {
   };
   /** Called as the reply streams in (models that can stream). */
   onProgress?: (p: DecisionProgress) => void;
+  /** Cancels the request to the model, even mid-reply (the run's Stop button). */
+  signal?: AbortSignal;
 }
 
 /** A reply being written: everything received so far for the current attempt. */

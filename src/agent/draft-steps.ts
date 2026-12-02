@@ -151,12 +151,15 @@ export function normalizeDraft(reply: DraftReply): StepDraft {
   };
 }
 
-export async function draftSteps(model: LlmDecisionModel, text: string, baseURL?: string): Promise<StepDraft> {
-  const { value } = await model.askJson(draftMessages(text, baseURL), DraftReplySchema, {
-    name: "test_steps",
-    what: "list of steps",
-    retryHint: "with the test's steps",
-  });
+/** `signal` cancels the request to the model, even mid-reply. */
+export async function draftSteps(model: LlmDecisionModel, text: string, baseURL?: string, signal?: AbortSignal): Promise<StepDraft> {
+  const { value } = await model.askJson(
+    draftMessages(text, baseURL),
+    DraftReplySchema,
+    { name: "test_steps", what: "list of steps", retryHint: "with the test's steps" },
+    undefined,
+    signal,
+  );
   const draft = normalizeDraft(value);
   if (!draft.steps.length) throw new Error("the model returned no steps");
   return draft;

@@ -132,9 +132,14 @@ export class RunManager {
       } catch (e) {
         const known = e instanceof ProviderError || e instanceof SetupError || e instanceof TestFileError;
         const message = known ? (e as Error).message : `unexpected error: ${(e as Error).stack ?? e}`;
-        meta.status = "error";
-        meta.error = message.split("\n")[0];
-        push({ type: "run-error", message });
+        if (run.abort.signal.aborted && !known) {
+          // Stopped mid-way: whatever broke after that is a consequence of the stop, not an error.
+          meta.status = "stopped";
+        } else {
+          meta.status = "error";
+          meta.error = message.split("\n")[0];
+          push({ type: "run-error", message });
+        }
       } finally {
         run.resume = undefined;
         meta.finishedAt = new Date().toISOString();

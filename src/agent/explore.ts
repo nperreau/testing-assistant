@@ -133,7 +133,7 @@ export interface ExploreOptions {
   streamReplies?: boolean;
   /** Use this id for the run (and its decision-log folder) instead of a generated one. */
   runId?: string;
-  /** Stops the run before the next decision. Steps not reached stay "not-run". */
+  /** Stops the run, cutting off a reply the model is still writing. Steps not reached stay "not-run". */
   signal?: AbortSignal;
   /** Save a JPEG of the page after every action and at failed steps, in this folder. */
   screenshotDir?: string;
@@ -318,6 +318,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             messages,
             schema: opts.requireReason ? ReasonedDecisionSchema : DecisionSchema,
             context: { stepId: step.id, stepText: step.text, snapshot: snap, input, page },
+            signal: opts.signal,
             onProgress: opts.streamReplies
               ? (p) => {
                   // Every piece would be too many events: a few per second is enough to watch.
@@ -343,6 +344,13 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           });
           decided(step.id, decisionIndex, res.usage, res.latencyMs, res.attempts);
         } catch (e) {
+          if (opts.signal?.aborted) {
+            // Stop pressed while the model was answering: its request was cancelled.
+            step.status = "failed";
+            step.failure = "stopped by the user";
+            stopped = true;
+            break;
+          }
           if (!(e instanceof ModelError)) throw e;
           log.write({
             ts: new Date().toISOString(), runId, stepId: step.id, turn, model: model.id, promptVariant,

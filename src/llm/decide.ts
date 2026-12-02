@@ -143,15 +143,21 @@ export class LlmDecisionModel implements DecisionModel {
   }
 
   async decide(req: DecisionRequest): Promise<DecisionResult> {
-    return this.decideWith(req.messages, req.schema, req.onProgress);
+    return this.decideWith(req.messages, req.schema, req.onProgress, req.signal);
   }
 
-  async decideWith(messages: ChatMessage[], schema: ZodType<Decision>, onProgress?: (p: DecisionProgress) => void): Promise<DecisionResult> {
+  async decideWith(
+    messages: ChatMessage[],
+    schema: ZodType<Decision>,
+    onProgress?: (p: DecisionProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<DecisionResult> {
     const { value, ...rest } = await this.askJson(
       messages,
       schema,
       { name: "next_action", what: "action", retryHint: "for the next action" },
       onProgress,
+      signal,
     );
     return { decision: value, ...rest };
   }
@@ -166,6 +172,8 @@ export class LlmDecisionModel implements DecisionModel {
     labels: { name: string; what: string; retryHint?: string },
     /** With it, replies are streamed and reported as they arrive. */
     onProgress?: (p: DecisionProgress) => void,
+    /** Cancels the request, even mid-reply; the call then throws an AbortError. */
+    signal?: AbortSignal,
   ): Promise<{ value: T; attempts: DecisionAttempt[]; latencyMs: number; usage?: TokenUsage }> {
     const started = Date.now();
     const attempts: DecisionAttempt[] = [];
@@ -187,6 +195,7 @@ export class LlmDecisionModel implements DecisionModel {
               progress.tokens++;
               onProgress({ ...progress });
             }),
+          signal,
         );
       } catch (e) {
         const next = STEP_DOWN[this.strategy];
