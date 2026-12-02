@@ -606,7 +606,14 @@ function Messages({ events, thinking, reasoning, allPassed, live, testId, runId,
               {target && (
                 <code className="locator">
                   page.{locatorCode(target.locator)}
-                  {target.fragile && <span className="chip warn">fragile</span>}
+                  {target.fragile && (
+                    <span
+                      className="chip warn help"
+                      title="No role, label, text or test id points to this element alone, so it is found by its position among similar elements. The test may click the wrong one if the page adds, removes or reorders them."
+                    >
+                      fragile
+                    </span>
+                  )}
                 </code>
               )}
               {e.reason && <p className="reason">“{e.reason}”</p>}
