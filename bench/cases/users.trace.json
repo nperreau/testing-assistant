@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "name": "Delete a user",
+  "status": "complete",
+  "baseURL": "http://127.0.0.1:3000",
+  "variables": {},
+  "preconditions": {
+    "useState": "../../.auth/alice.json",
+    "setup": [
+      {
+        "method": "POST",
+        "url": "/__reset"
+      }
+    ]
+  },
+  "saveState": null,
+  "replay": {
+    "passed": true
+  },
+  "meta": {
+    "createdAt": "2026-12-02T15:03:42.504Z",
+    "model": "scripted:bench/cases/users.decisions.json",
+    "promptVariant": "v1",
+    "tool": "0.1.0",
+    "playwright": "1.65.2",
+    "browser": "chrome 157.0.8103.81"
+  },
+  "steps": [
+    {
+      "id": "s1",
+      "text": "Go to /users",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s1.a1",
+          "type": "goto",
+          "url": "/users",
+          "observed": {
+            "url": "http://127.0.0.1:3000/users",
+            "urlChanged": "http://127.0.0.1:3000/users",
+            "appeared": [
+              "heading \"Users\""
+            ]
+          },
+          "suggestedAssertions": [
+            {
+              "kind": "url",
+              "expected": "/users"
+            },
+            {
+              "kind": "visible",
+              "expected": "Users"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s2",
+      "text": "Delete Bob",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s2.a1",
+          "type": "click",
+          "target": {
+            "locator": {
+              "kind": "within",
+              "container": {
+                "kind": "role",
+                "role": "row",
+                "name": "Bob",
+                "exact": false
+              },
+              "inner": {
+                "kind": "role",
+                "role": "button",
+                "name": "Delete",
+                "exact": true
+              }
+            },
+            "alternates": [
+              {
+                "kind": "within",
+                "container": {
+                  "kind": "role",
+                  "role": "row",
+                  "name": "Bob",
+                  "exact": false
+                },
+                "inner": {
+                  "kind": "text",
+                  "text": "Delete",
+                  "exact": true
+                }
+              }
+            ],
+            "fragile": false,
+            "fingerprint": {
+              "tag": "button",
+              "role": "button",
+              "name": "Delete",
+              "attrs": {
+                "type": "submit"
+              },
+              "ancestors": [
+                "row",
+                "table \"Users\"",
+                "main"
+              ],
+              "text": "Delete"
+            }
+          },
+          "observed": {
+            "url": "http://127.0.0.1:3000/users?deleted=Bob",
+            "urlChanged": "http://127.0.0.1:3000/users?deleted=Bob",
+            "appeared": [
+              "status \"Deleted Bob\""
+            ]
+          },
+          "suggestedAssertions": [
+            {
+              "kind": "url",
+              "expected": "/users?deleted=Bob"
+            },
+            {
+              "kind": "visible",
+              "expected": "Deleted Bob"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s3",
+      "text": "Verify the status message says \"Deleted Bob\"",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s3.a1",
+          "type": "assert",
+          "kind": "text",
+          "target": {
+            "locator": {
+              "kind": "role",
+              "role": "status"
+            },
+            "alternates": [
+              {
+                "kind": "text",
+                "text": "Deleted Bob",
+                "exact": true
+              }
+            ],
+            "fragile": false,
+            "fingerprint": {
+              "tag": "p",
+              "role": "status",
+              "attrs": {
+                "role": "status"
+              },
+              "ancestors": [
+                "main"
+              ],
+              "text": "Deleted Bob"
+            }
+          },
+          "expected": "Deleted Bob"
+        }
+      ]
+    }
+  ]
+}

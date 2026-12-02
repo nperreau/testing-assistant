@@ -1,0 +1,22 @@
+name: Preferences
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /preferences
+  - Set the language to German
+  - Choose the Dark theme
+  - Turn off email notifications
+  - Save the preferences
+  - Verify the status says "Preferences saved"
+
+bench:
+  difficulty: 3
+  tags: [native-select, custom-dropdown, checkbox, single-action-steps]
+  golden:
+    s1: [{ type: goto, url: /preferences }]
+    s2: [{ type: select, target: pref-language, option: German }]
+    s3:
+      - { type: click, target: pref-theme }
+      - { type: click, target: theme-dark }
+    s4: [{ type: check, target: pref-emails, checked: false }]
+    s5: [{ type: click, target: pref-save }]
+    s6: [{ type: assert, kinds: [visible, text], target: pref-status, expected: Preferences saved }]

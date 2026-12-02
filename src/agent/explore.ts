@@ -1,0 +1,428 @@
+/**
+ * The explorer: test steps in, verified action trace out.
+ *
+ * Per decision: snapshot → model picks one action → harness checks it → builds a verified
+ * locator → acts → waits for the page to settle → verifies → records.
+ *
+ * Never prints. Everything the outside world sees goes out as events, through the Redactor.
+ */
+import { randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import type { Page } from "playwright";
+import { launchBrowser } from "../browser/launch.ts";
+import { LocatorError, synthesizeTarget, textTarget } from "../browser/locators.ts";
+import { execute, runSetup, shortError, VerifyError, type ExecContext } from "../browser/perform.ts";
+import { RefError, resolveRef } from "../browser/refs.ts";
+import { diff, DEFAULT_SETTLE, hasEffect, navigationWatcher, observe, settle, type SettleOptions } from "../browser/settle.ts";
+import { describe, isInIframe, renderSnapshot, takeSnapshot, type Snapshot } from "../browser/snapshot.ts";
+import { DecisionLog } from "../llm/log.ts";
+import { ModelError, type DecisionModel } from "../llm/types.ts";
+import { Redactor } from "../redact.ts";
+import { placeholdersIn, substitute, type LoadedTest } from "../testfile.ts";
+import { toCode } from "../trace/locator.ts";
+import { replay } from "../trace/replay.ts";
+import type { Observed, Step, SuggestedAssertion, Target, Trace, TraceAction } from "../trace/trace.schema.ts";
+import { DecisionSchema, ReasonedDecisionSchema, type ActingDecision } from "./actions.schema.ts";
+import { buildMessages, loadSystemPrompt, type PromptState } from "./prompt.ts";
+
+export const TOOL_VERSION = "0.1.0";
+const PLAYWRIGHT_VERSION = (createRequire(import.meta.url)("playwright/package.json") as { version: string }).version;
+
+export type ExploreEvent =
+  | { type: "run-started"; runId: string; name: string; model: string; browser: string; logPath: string }
+  | { type: "warning"; message: string }
+  | { type: "step-started"; stepId: string; text: string }
+  | { type: "action"; stepId: string; actionId: string; summary: string; observed?: Observed; fragile: boolean }
+  | { type: "rejected"; stepId: string; message: string }
+  | { type: "step-finished"; stepId: string; status: Step["status"]; failure?: string }
+  | { type: "replay-started" }
+  | { type: "replay-finished"; passed: boolean; failedAction?: string; error?: string }
+  | { type: "state-saved"; path: string }
+  | { type: "run-finished"; status: Trace["status"]; stats: ExploreStats };
+
+export interface ExploreStats {
+  actions: number;
+  fragileLocators: number;
+  modelCalls: number;
+  rejections: number;
+  durationMs: number;
+}
+
+export interface ExploreOptions {
+  test: LoadedTest;
+  model: DecisionModel;
+  channel?: string;
+  headed?: boolean;
+  promptVariant?: string;
+  /** Require a "reason" before every action (see actions.schema.ts). */
+  requireReason?: boolean;
+  maxActionsPerStep?: number;
+  maxSnapshotTokens?: number;
+  compactSnapshot?: boolean;
+  testIdAttribute?: string;
+  actionTimeout?: number;
+  assertTimeout?: number;
+  settle?: SettleOptions;
+  runsDir?: string;
+  onEvent?: (e: ExploreEvent) => void;
+  /** Called with each verified action right before it runs (the benchmark uses it to see which element was targeted). */
+  beforeAction?: (action: TraceAction, page: Page) => Promise<void>;
+}
+
+export interface ExploreResult {
+  trace: Trace;
+  runId: string;
+  logPath: string;
+  stats: ExploreStats;
+}
+
+/** A problem with the model's proposed action. Goes back to the model as "Last error". */
+class HarnessError extends Error {}
+
+const FILL_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"]);
+const SELECT_ROLES = new Set(["combobox", "listbox"]);
+const CHECK_ROLES = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"]);
+
+export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
+  const started = Date.now();
+  const { test, model } = opts;
+  const promptVariant = opts.promptVariant ?? "v1";
+  const maxActions = opts.maxActionsPerStep ?? 8;
+  const settleOpts = opts.settle ?? DEFAULT_SETTLE;
+  const redactor = new Redactor(test.values);
+  const emit = (e: ExploreEvent) => opts.onEvent?.(redactor.redactDeep(e));
+
+  for (const name of Redactor.tooShort(test.values)) {
+    emit({ type: "warning", message: `{{${name}}} is shorter than 3 characters and can't be hidden from the model by value.` });
+  }
+
+  const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
+  const logPath = join(opts.runsDir ?? "runs", runId, "decisions.jsonl");
+  const log = new DecisionLog(logPath, redactor);
+  const system = loadSystemPrompt(promptVariant);
+  const stats: ExploreStats = { actions: 0, fragileLocators: 0, modelCalls: 0, rejections: 0, durationMs: 0 };
+
+  const { browser, description } = await launchBrowser({
+    channel: opts.channel,
+    headed: opts.headed,
+    onWarning: (message) => emit({ type: "warning", message }),
+  });
+
+  const trace: Trace = {
+    version: 1,
+    name: test.file.name,
+    status: "incomplete",
+    baseURL: test.file.baseURL,
+    variables: Object.fromEntries(Object.keys(test.file.variables).map((k) => [k, { secret: test.secrets.has(k) }])),
+    preconditions: { useState: test.file.useState ?? null, setup: test.file.setup },
+    saveState: test.file.saveState ?? null,
+    replay: null,
+    meta: {
+      createdAt: new Date().toISOString(),
+      model: model.id,
+      promptVariant,
+      tool: TOOL_VERSION,
+      playwright: PLAYWRIGHT_VERSION,
+      browser: description,
+    },
+    steps: test.steps.map((s) => ({ id: s.id, text: s.text, status: "not-run", actions: [] })),
+  };
+
+  emit({ type: "run-started", runId, name: test.file.name, model: model.id, browser: description, logPath });
+
+  try {
+    const context = await browser.newContext({ storageState: test.useStatePath });
+    context.setDefaultTimeout(opts.actionTimeout ?? 5000);
+    await runSetup(context, test.file.setup, test.file.baseURL, test.values);
+    const page = await context.newPage();
+    const ctx: ExecContext = {
+      page,
+      baseURL: test.file.baseURL,
+      values: test.values,
+      assertTimeout: opts.assertTimeout ?? 5000,
+    };
+
+    let stopped = false;
+    for (const step of trace.steps) {
+      if (stopped) break;
+      emit({ type: "step-started", stepId: step.id, text: step.text });
+
+      const done: string[] = [];
+      let lastError: string | undefined;
+      let last: { key: string; effect: boolean } | undefined;
+      let finished = false;
+
+      for (let turn = 1; turn <= maxActions + 1 && !finished; turn++) {
+        if (turn > maxActions) {
+          step.status = "failed";
+          step.failure = `no "done" after ${maxActions} actions${lastError ? `; last error: ${lastError}` : ""}`;
+          break;
+        }
+
+        const snap = await takeSnapshot(page, redactor);
+        const input: PromptState = {
+          url: snap.url,
+          title: snap.title,
+          stepText: step.text,
+          allSteps: trace.steps.map((s) => s.text),
+          currentStep: trace.steps.indexOf(step),
+          variables: Object.keys(test.values),
+          done: [...done],
+          lastError,
+          snapshot: renderSnapshot(snap, {
+            compact: opts.compactSnapshot ?? true,
+            maxTokens: opts.maxSnapshotTokens ?? 6000,
+            viewport: page.viewportSize(),
+          }),
+        };
+        const messages = buildMessages({ system, requireReason: opts.requireReason, ...input });
+
+        stats.modelCalls++;
+        let decision;
+        try {
+          const res = await model.decide({
+            messages,
+            schema: opts.requireReason ? ReasonedDecisionSchema : DecisionSchema,
+            context: { stepId: step.id, stepText: step.text, snapshot: snap, input, page },
+          });
+          decision = res.decision;
+          log.write({
+            ts: new Date().toISOString(), runId, stepId: step.id, turn, model: model.id, promptVariant,
+            messages, attempts: res.attempts, decision, latencyMs: res.latencyMs, usage: res.usage,
+          });
+        } catch (e) {
+          if (!(e instanceof ModelError)) throw e;
+          log.write({
+            ts: new Date().toISOString(), runId, stepId: step.id, turn, model: model.id, promptVariant,
+            messages, attempts: e.attempts, error: e.message, latencyMs: 0,
+          });
+          step.status = "failed";
+          step.failure = `model error: ${e.message}`;
+          break;
+        }
+
+        if (decision.action === "done") {
+          if (lastError !== undefined) {
+            // The previous action failed; "done" now would record a step that didn't happen.
+            lastError = `the last action failed (${lastError.split("\n")[0]}); fix it, or reply with "fail" if the step can't be done`;
+            stats.rejections++;
+            emit({ type: "rejected", stepId: step.id, message: lastError });
+            continue;
+          }
+          step.status = "passed";
+          finished = true;
+          break;
+        }
+        if (decision.action === "fail") {
+          step.status = "failed";
+          step.failure = redactor.redact(`model gave up: ${decision.reason}`);
+          break;
+        }
+
+        // Only problems caused by the model's choice become feedback ("Last error"). Anything else
+        // (snapshot, settle, observe, our own browser-side code) is a harness bug and must surface.
+        try {
+          const action = await toTraceAction(page, ctx, snap, decision, `${step.id}.a${step.actions.length + 1}`, test, redactor, {
+            testIdAttribute: opts.testIdAttribute ?? "data-testid",
+          }).catch((e: unknown) => {
+            throw e instanceof RefError || e instanceof LocatorError ? new HarnessError(e.message) : e;
+          });
+          const key = `${action.type}:${"target" in action && action.target ? toCode(action.target.locator) : ""}`;
+          if (last && last.key === key && !last.effect && action.type === "click") {
+            throw new HarnessError("you just did exactly this and nothing changed on the page; try something else");
+          }
+
+          await opts.beforeAction?.(action, page);
+          const before = await observe(page);
+          const nav = navigationWatcher(page);
+          try {
+            await execute(ctx, action).catch((e: unknown) => {
+              throw isActionFailure(e) ? new HarnessError(shortError(e)) : e;
+            });
+            await settle(page, settleOpts);
+          } finally {
+            nav.stop();
+          }
+          const observed = diff(before, await observe(page), redactor);
+          if (action.type !== "assert") {
+            action.observed = observed;
+            const suggested = suggestAssertions(observed, test.file.baseURL);
+            if (suggested.length) action.suggestedAssertions = suggested;
+          }
+
+          step.actions.push(action);
+          stats.actions++;
+          const fragile = "target" in action && !!action.target?.fragile;
+          if (fragile) stats.fragileLocators++;
+          const summary = summarize(action);
+          done.push(summary);
+          last = { key, effect: hasEffect(observed) };
+          lastError = undefined;
+          emit({ type: "action", stepId: step.id, actionId: action.id, summary, observed: action.observed, fragile });
+        } catch (e) {
+          if (!(e instanceof HarnessError)) throw e;
+          lastError = redactor.redact(shortError(e));
+          stats.rejections++;
+          emit({ type: "rejected", stepId: step.id, message: lastError });
+        }
+      }
+
+      emit({ type: "step-finished", stepId: step.id, status: step.status, failure: step.failure });
+      if (step.status === "failed" && test.file.settings.onStepFailure === "stop") stopped = true;
+    }
+    await context.close();
+
+    if (trace.steps.every((s) => s.status === "passed")) {
+      emit({ type: "replay-started" });
+      const result = await replay(trace, {
+        browser,
+        values: test.values,
+        redactor,
+        useStatePath: test.useStatePath,
+        saveStatePath: test.saveStatePath,
+        actionTimeout: opts.actionTimeout,
+        assertTimeout: opts.assertTimeout,
+        settle: settleOpts,
+      });
+      trace.replay = result;
+      emit({ type: "replay-finished", ...result });
+      if (result.passed) {
+        trace.status = "complete";
+        if (test.saveStatePath) emit({ type: "state-saved", path: test.saveStatePath });
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+
+  stats.durationMs = Date.now() - started;
+  emit({ type: "run-finished", status: trace.status, stats });
+  return { trace: redactor.redactDeep(trace), runId, logPath, stats };
+}
+
+/**
+ * Did the action itself fail in a way the model can fix (element not editable, timeout, strict-mode
+ * violation, assertion not met)? JS errors from browser-side code are harness bugs, not feedback.
+ */
+function isActionFailure(e: unknown): boolean {
+  if (e instanceof VerifyError) return true;
+  if (!(e instanceof Error)) return false;
+  // Playwright colours matcher messages when stdout is a terminal.
+  const msg = e.message.replace(/\u001b\[[0-9;]*m/g, "").trimStart();
+  if (/\b(ReferenceError|TypeError|SyntaxError)\b/.test(msg)) return false;
+  return e.name === "TimeoutError" || /^(Error: )?(locator|page|keyboard|expect\(|elementHandle)/.test(msg);
+}
+
+async function toTraceAction(
+  page: Page,
+  ctx: ExecContext,
+  snap: Snapshot,
+  d: ActingDecision,
+  id: string,
+  test: LoadedTest,
+  redactor: Redactor,
+  synth: { testIdAttribute: string },
+): Promise<TraceAction> {
+  // Variables must be declared.
+  const texts = [
+    "value" in d ? d.value : undefined,
+    "expected" in d ? d.expected : undefined,
+    "url" in d ? d.url : undefined,
+    "option" in d ? d.option : undefined,
+  ];
+  for (const t of texts) {
+    for (const name of t ? placeholdersIn(t) : []) {
+      if (!(name in test.values)) {
+        throw new HarnessError(
+          `unknown variable {{${name}}}; available: ${Object.keys(test.values).map((v) => `{{${v}}}`).join(", ") || "none"}`,
+        );
+      }
+    }
+  }
+
+  const target = async (ref: string, roles?: Set<string>, verb?: string, forAssertion = false): Promise<Target> => {
+    const node = snap.byRef.get(ref);
+    if (!node) throw new HarnessError(`ref ${ref} is not on the current page; use a ref from the page shown`);
+    if (isInIframe(node)) throw new HarnessError(`ref ${ref} is inside an iframe, which is not supported yet`);
+    if (roles && !roles.has(node.role)) {
+      throw new HarnessError(`can't ${verb} ${describe(node)} [ref=${ref}]: it is a ${node.role}`);
+    }
+    const handle = await resolveRef(page, ref);
+    try {
+      return await synthesizeTarget(page, ref, node, handle, redactor, { ...synth, forAssertion });
+    } finally {
+      await handle.dispose();
+    }
+  };
+
+  switch (d.action) {
+    case "goto":
+      return { id, type: "goto", url: d.url };
+    case "click":
+      return { id, type: "click", target: await target(d.ref) };
+    case "fill":
+      return { id, type: "fill", target: await target(d.ref, FILL_ROLES, "fill"), value: d.value };
+    case "select":
+      return { id, type: "select", target: await target(d.ref, SELECT_ROLES, "select an option in"), option: d.option };
+    case "check":
+      return { id, type: "check", target: await target(d.ref, CHECK_ROLES, "check"), checked: d.checked };
+    case "press":
+      return { id, type: "press", key: d.key, target: d.ref ? await target(d.ref) : undefined };
+    case "assert": {
+      const needs = (cond: boolean, msg: string) => {
+        if (!cond) throw new HarnessError(msg);
+      };
+      if (d.kind === "url") needs(d.expected !== undefined, 'a "url" assertion needs "expected"');
+      if (d.kind === "text" || d.kind === "value") {
+        needs(d.ref !== undefined && d.expected !== undefined, `a "${d.kind}" assertion needs "ref" and "expected"`);
+      }
+      if (d.kind === "visible" || d.kind === "hidden") {
+        needs(d.ref !== undefined || d.expected !== undefined, `a "${d.kind}" assertion needs "ref" or "expected"`);
+      }
+      let t: Target | undefined;
+      if (d.ref) t = await target(d.ref, undefined, undefined, true);
+      else if (d.kind === "visible" && d.expected !== undefined) {
+        t = redactor.redactDeep(await textTarget(page, substitute(d.expected, ctx.values), ctx.assertTimeout));
+      } else if (d.kind === "hidden" && d.expected !== undefined) {
+        t = { locator: { kind: "text", text: d.expected }, alternates: [], fragile: false };
+      }
+      return { id, type: "assert", kind: d.kind, target: t, expected: d.expected };
+    }
+  }
+}
+
+function summarize(a: TraceAction): string {
+  const loc = "target" in a && a.target ? toCode(a.target.locator) : "";
+  switch (a.type) {
+    case "goto":
+      return `goto ${a.url}`;
+    case "click":
+      return `click ${loc}`;
+    case "fill":
+      return `fill ${loc} = ${a.value}`;
+    case "select":
+      return `select ${loc} = ${a.option}`;
+    case "check":
+      return `check ${loc} = ${a.checked}`;
+    case "press":
+      return `press ${a.key}${loc ? ` on ${loc}` : ""}`;
+    case "assert":
+      return `assert ${a.kind}${loc ? ` ${loc}` : ""}${a.expected !== undefined ? ` "${a.expected}"` : ""}`;
+  }
+}
+
+/** Candidate assertions from what an action visibly did. For human review only. */
+function suggestAssertions(o: Observed, baseURL: string): SuggestedAssertion[] {
+  const out: SuggestedAssertion[] = [];
+  if (o.urlChanged) {
+    const u = new URL(o.urlChanged);
+    const base = new URL(baseURL);
+    out.push({ kind: "url", expected: u.origin === base.origin ? u.pathname + u.search : u.href });
+  }
+  for (const x of o.appeared ?? []) {
+    const m = /^(heading|alert|status|dialog|alertdialog) (".*")$/.exec(x);
+    if (m) out.push({ kind: "visible", expected: JSON.parse(m[2]!) as string });
+  }
+  return out;
+}

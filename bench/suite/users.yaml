@@ -1,0 +1,20 @@
+name: Delete a user
+baseURL: http://127.0.0.1:3000
+variables:
+  EMAIL:    { from: env }
+  PASSWORD: { from: env, secret: true }
+setup:
+  - { method: POST, url: /login, form: { email: "{{EMAIL}}", password: "{{PASSWORD}}" } }
+  - { method: POST, url: /__reset }
+steps:
+  - Go to /users
+  - Delete Bob
+  - Verify the status message says "Deleted Bob"
+
+bench:
+  difficulty: 2
+  tags: [table, repeated-buttons, scoped-locator, logged-in]
+  golden:
+    s1: [{ type: goto, url: /users }]
+    s2: [{ type: click, target: delete-bob }]
+    s3: [{ type: assert, kinds: [visible, text], target: user-deleted, expected: Deleted Bob }]

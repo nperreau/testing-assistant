@@ -1,0 +1,155 @@
+/**
+ * Executes one trace action and verifies its direct result.
+ * Shared by the explorer and by replay, so both mean exactly the same thing by each action.
+ */
+import type { BrowserContext, Locator as PWLocator, Page } from "playwright";
+import { expect } from "@playwright/test";
+import { toPlaywright } from "../trace/locator.ts";
+import type { Target, TraceAction } from "../trace/trace.schema.ts";
+import { substitute, substituteDeep, type SetupRequest } from "../testfile.ts";
+
+export interface ExecContext {
+  page: Page;
+  baseURL: string;
+  values: Record<string, string>;
+  /** Timeout for assertions, ms. */
+  assertTimeout: number;
+}
+
+export class VerifyError extends Error {}
+export class SetupError extends Error {}
+
+/** The site itself can't be reached: an environment problem, not something the model can fix. */
+export function isSiteUnreachable(e: unknown): boolean {
+  return e instanceof Error && /net::ERR_(CONNECTION_REFUSED|CONNECTION_RESET|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|UNSAFE_PORT|INTERNET_DISCONNECTED)/.test(e.message);
+}
+
+/** Runs the test's setup requests with the context's cookies (so they act as the logged-in user). */
+export async function runSetup(context: BrowserContext, setup: SetupRequest[], baseURL: string, values: Record<string, string>) {
+  for (const r of setup) {
+    const url = resolveUrl(substitute(r.url, values), baseURL);
+    const res = await context.request.fetch(url, {
+      method: r.method,
+      data: r.body === undefined ? undefined : substituteDeep(r.body, values),
+      form: r.form === undefined ? undefined : substituteDeep(r.form, values),
+      maxRedirects: 0,
+    });
+    if (res.status() >= 400) throw new SetupError(`setup request ${r.method} ${r.url} returned HTTP ${res.status()}`);
+  }
+}
+
+export function resolveUrl(url: string, baseURL: string): string {
+  return new URL(url, baseURL.endsWith("/") ? baseURL : `${baseURL}/`).href;
+}
+
+/**
+ * Absolute expected URL: exact match (ignoring a trailing slash).
+ * Relative expected URL: same path; query compared only if the expected URL has one.
+ */
+export function urlMatches(actual: string, expected: string, baseURL: string): boolean {
+  const a = new URL(actual);
+  const e = new URL(expected, baseURL);
+  const norm = (p: string) => (p.length > 1 ? p.replace(/\/$/, "") : p);
+  if (/^[a-z]+:\/\//i.test(expected)) return a.origin === e.origin && norm(a.pathname) === norm(e.pathname) && a.search === e.search;
+  if (norm(a.pathname) !== norm(e.pathname)) return false;
+  return !expected.includes("?") || a.search === e.search;
+}
+
+function live(ctx: ExecContext, target: Target): PWLocator {
+  return toPlaywright(ctx.page, substituteDeep(target.locator, ctx.values));
+}
+
+export async function execute(ctx: ExecContext, action: TraceAction): Promise<void> {
+  const { page } = ctx;
+  const sub = (s: string) => substitute(s, ctx.values);
+
+  switch (action.type) {
+    case "goto": {
+      const url = resolveUrl(sub(action.url), ctx.baseURL);
+      await page.goto(url).catch((e: unknown) => {
+        throw isSiteUnreachable(e) ? new SetupError(`can't reach ${url}: ${shortError(e, 1)}. Is the site running?`) : e;
+      });
+      return;
+    }
+
+    case "click":
+      await live(ctx, action.target).click();
+      return;
+
+    case "fill": {
+      const loc = live(ctx, action.target);
+      const value = sub(action.value);
+      await loc.fill(value);
+      const actual = await loc.inputValue();
+      if (actual !== value) throw new VerifyError(`after filling, the field contains "${actual}" instead of the value`);
+      return;
+    }
+
+    case "select": {
+      const loc = live(ctx, action.target);
+      const option = sub(action.option);
+      const isSelect = await loc.evaluate((el) => el.tagName === "SELECT");
+      if (!isSelect) {
+        throw new VerifyError("this element is not a native <select>: click it to open the list, then click the option");
+      }
+      const chosen = await loc.selectOption({ label: option }).catch(() => loc.selectOption(option));
+      if (chosen.length === 0) throw new VerifyError(`no option "${option}"`);
+      return;
+    }
+
+    case "check": {
+      const loc = live(ctx, action.target);
+      await loc.setChecked(action.checked);
+      if ((await loc.isChecked()) !== action.checked) {
+        throw new VerifyError(`element is still ${action.checked ? "unchecked" : "checked"}`);
+      }
+      return;
+    }
+
+    case "press":
+      if (action.target) await live(ctx, action.target).press(action.key);
+      else await page.keyboard.press(action.key);
+      return;
+
+    case "assert": {
+      const timeout = ctx.assertTimeout;
+      const expected = action.expected === undefined ? undefined : sub(action.expected);
+      switch (action.kind) {
+        case "url":
+          if (expected === undefined) throw new VerifyError("url assertion needs an expected URL");
+          await expect(page).toHaveURL((u) => urlMatches(u.href, expected, ctx.baseURL), { timeout });
+          return;
+        case "visible": {
+          if (!action.target) throw new VerifyError("visible assertion needs an element or a text");
+          const loc = live(ctx, action.target);
+          await expect(loc).toBeVisible({ timeout });
+          if (expected !== undefined) await expect(loc).toContainText(expected, { timeout });
+          return;
+        }
+        case "hidden":
+          if (!action.target) throw new VerifyError("hidden assertion needs an element or a text");
+          await expect(live(ctx, action.target)).toBeHidden({ timeout });
+          return;
+        case "text":
+          if (!action.target || expected === undefined) throw new VerifyError("text assertion needs an element and the expected text");
+          await expect(live(ctx, action.target)).toContainText(expected, { timeout });
+          return;
+        case "value":
+          if (!action.target || expected === undefined) throw new VerifyError("value assertion needs an element and the expected value");
+          await expect(live(ctx, action.target)).toHaveValue(expected, { timeout });
+          return;
+      }
+    }
+  }
+}
+
+/** First lines of an error, without Playwright's call log. Callers still redact it. */
+export function shortError(e: unknown, maxLines = 4): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  const lines = msg
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim() !== "");
+  const cut = lines.findIndex((l) => /^\s*(Call log|=+ logs =+)/i.test(l));
+  return (cut >= 0 ? lines.slice(0, cut) : lines).slice(0, maxLines).join("\n").replace(/\u001b\[[0-9;]*m/g, "");
+}

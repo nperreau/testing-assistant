@@ -1,0 +1,18 @@
+{
+  "steps": {
+    "s1": [
+      { "action": "goto", "url": "/login" },
+      { "action": "done" }
+    ],
+    "s2": [
+      { "action": "fill", "target": { "role": "textbox", "name": "Email" }, "value": "{{EMAIL}}" },
+      { "action": "fill", "target": { "role": "textbox", "name": "Password" }, "value": "{{PASSWORD}}" },
+      { "action": "click", "target": { "role": "button", "name": "Sign in" } },
+      { "action": "done" }
+    ],
+    "s3": [
+      { "action": "assert", "kind": "visible", "target": { "role": "heading", "name": "Welcome" } },
+      { "action": "done" }
+    ]
+  }
+}

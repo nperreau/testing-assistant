@@ -1,0 +1,14 @@
+name: Add to cart
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /catalog
+  - Add the "Blue Mug" to the cart
+  - Verify the cart shows 1 item
+
+bench:
+  difficulty: 3
+  tags: [large-page, repeated-buttons, scoped-locator]
+  golden:
+    s1: [{ type: goto, url: /catalog }]
+    s2: [{ type: click, target: add-blue-mug }]
+    s3: [{ type: assert, kinds: [visible, text], target: cart-link, expected: Cart (1) }]

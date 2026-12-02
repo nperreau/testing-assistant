@@ -1,0 +1,54 @@
+# Explorer configuration (optional; all keys have defaults).
+
+browser:
+  # Playwright's bundled Chromium for 1.65.2 isn't installed on this machine, so use system Chrome.
+  # Remove this line after `npx playwright install chromium` to use the bundled browser.
+  channel: chrome
+
+testIdAttribute: data-testid
+promptVariant: v1
+maxSnapshotTokens: 6000
+maxActionsPerStep: 8
+requireReason: false          # ask for a "reason" before every action (per-model override below)
+
+# Used when the CLI gets neither --model nor --provider.
+# defaultModel: qwen-7b
+
+# Named models. Ad hoc, without an entry: --provider ollama --model qwen2.5:7b
+models:
+  # Ollama uses its native API (its OpenAI-compatible endpoint cuts prompts to 2048 tokens).
+  qwen-7b:
+    backend: ollama
+    model: qwen2.5:7b
+    contextLength: 8192         # num_ctx per request; page snapshots need room
+    json: auto                  # auto | native-schema | json-mode | prompt-only
+
+  mistral-7b:
+    backend: ollama
+    model: mistral:latest
+
+  # LM Studio, llama.cpp, vLLM, hosted APIs: backend openai-compatible with a provider preset
+  # (lmstudio | llamacpp | vllm | openai | openrouter) or an explicit endpoint.
+  # lmstudio-qwen:
+  #   backend: openai-compatible
+  #   provider: lmstudio
+  #   model: qwen2.5-7b-instruct
+
+  # Any OpenAI-compatible server, with an explicit endpoint:
+  # my-vllm:
+  #   backend: openai-compatible
+  #   endpoint: http://gpu-box:8000/v1
+  #   model: Qwen/Qwen2.5-14B-Instruct
+  #   json: native-schema
+  #   temperature: 0
+  #   maxTokens: 1024
+  #   timeoutMs: 120000
+  #   maxRetries: 2
+  #   requireReason: true
+
+  # Hosted (the key is read from the named environment variable or a .env file, never stored here):
+  # gpt-mini:
+  #   backend: openai-compatible
+  #   provider: openai
+  #   model: gpt-4.1-mini
+  #   apiKeyEnv: OPENAI_API_KEY

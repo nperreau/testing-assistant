@@ -1,0 +1,8 @@
+node_modules/
+runs/
+.auth/
+.env
+!bench/cases/.env
+!bench/suite/.env
+test-results/
+bench/results/

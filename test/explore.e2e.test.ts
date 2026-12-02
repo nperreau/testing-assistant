@@ -1,0 +1,266 @@
+/**
+ * End-to-end: the explorer with the scripted model against the local fixture site.
+ * No LLM involved, so any failure here is the harness's.
+ */
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { startSite, type RunningSite } from "../bench/site/server.ts";
+import { explore, type ExploreEvent } from "../src/agent/explore.ts";
+import { launchBrowser } from "../src/browser/launch.ts";
+import { refLocator } from "../src/browser/refs.ts";
+import { renderSnapshot, takeSnapshot } from "../src/browser/snapshot.ts";
+import { Redactor } from "../src/redact.ts";
+import { loadConfig } from "../src/config.ts";
+import { ScriptedModel } from "../src/llm/backends/scripted.ts";
+import { loadTest, type LoadOptions } from "../src/testfile.ts";
+import { TraceSchema, type Trace } from "../src/trace/trace.schema.ts";
+
+const CASES = join(import.meta.dirname, "..", "bench", "cases");
+const channel = loadConfig().browser.channel;
+
+let site: RunningSite;
+let tmp: string;
+let statePath: string;
+
+beforeAll(async () => {
+  site = await startSite();
+  tmp = mkdtempSync(join(tmpdir(), "explorer-e2e-"));
+  statePath = join(tmp, "alice.json");
+});
+afterAll(async () => site?.close());
+
+async function run(testFile: string, decisions: string, load: LoadOptions = {}) {
+  const t = loadTest(testFile, { baseURL: site.url, ...load });
+  const events: ExploreEvent[] = [];
+  const result = await explore({
+    test: t,
+    model: new ScriptedModel(decisions),
+    channel,
+    runsDir: join(tmp, "runs"),
+    onEvent: (e) => events.push(e),
+  });
+  TraceSchema.parse(result.trace);
+  return { ...result, events };
+}
+
+function writeCase(name: string, yaml: string, decisions: object) {
+  const y = join(tmp, `${name}.yaml`);
+  const d = join(tmp, `${name}.decisions.json`);
+  writeFileSync(y, yaml);
+  writeFileSync(d, JSON.stringify(decisions));
+  writeFileSync(join(tmp, ".env"), "EMAIL=alice@example.com\nPASSWORD=hunter2\n");
+  return { y, d };
+}
+
+describe("explorer with the scripted model", () => {
+  let login: Trace;
+
+  test("login: verified locators, replay passes, state saved, no secrets anywhere", async () => {
+    const r = await run(join(CASES, "login.yaml"), join(CASES, "login.decisions.json"), { saveStatePath: statePath });
+    login = r.trace;
+    expect(r.stats.rejections).toBe(0);
+    expect(r.trace.status).toBe("complete");
+    expect(r.trace.replay).toEqual({ passed: true });
+    expect(existsSync(statePath)).toBe(true);
+
+    const s2 = r.trace.steps[1]!;
+    expect(s2.actions.map((a) => a.type)).toEqual(["fill", "fill", "click"]);
+    const fill = s2.actions[0]!;
+    expect(fill.type === "fill" && fill.value).toBe("{{EMAIL}}");
+    expect(fill.type === "fill" && fill.target.locator).toEqual({ kind: "role", role: "textbox", name: "Email", exact: true });
+    const click = s2.actions[2]!;
+    expect(click.observed?.urlChanged).toMatch(/\/dashboard$/);
+
+    // Secrets: not in the trace, not in the decision log, not in any event.
+    const everything = [
+      JSON.stringify(r.trace),
+      readFileSync(r.logPath, "utf8"),
+      JSON.stringify(r.events),
+    ].join("\n");
+    expect(everything).not.toContain("hunter2");
+    expect(everything).not.toContain("alice@example.com");
+    expect(readFileSync(r.logPath, "utf8")).toContain("{{PASSWORD}}");
+  });
+
+  test("profile: starts from the saved login state", async () => {
+    expect(login).toBeDefined();
+    const r = await run(join(CASES, "profile.yaml"), join(CASES, "profile.decisions.json"), { useStatePath: statePath });
+    expect(r.stats.rejections).toBe(0);
+    expect(r.trace.status).toBe("complete");
+    const firstUrl = r.trace.steps[0]!.actions[0]!.observed?.url;
+    expect(firstUrl).toMatch(/\/profile$/); // not redirected to /login
+    const assertion = r.trace.steps[2]!.actions[0]!;
+    expect(assertion).toMatchObject({ type: "assert", kind: "visible", expected: "Profile saved" });
+  });
+
+  test("users: scoped locator for a repeated button; setup resets data so the replay passes", async () => {
+    const r = await run(join(CASES, "users.yaml"), join(CASES, "users.decisions.json"), { useStatePath: statePath });
+    expect(r.stats.rejections).toBe(0);
+    expect(r.trace.status).toBe("complete");
+    const del = r.trace.steps[1]!.actions[0]!;
+    expect(del.type === "click" && del.target.locator).toEqual({
+      kind: "within",
+      container: { kind: "role", role: "row", name: "Bob", exact: false },
+      inner: { kind: "role", role: "button", name: "Delete", exact: true },
+    });
+    expect(del.type === "click" && del.target.fragile).toBe(false);
+    const check = r.trace.steps[2]!.actions[0]!;
+    expect(check).toMatchObject({ type: "assert", kind: "text", expected: "Deleted Bob" });
+    expect(check.type === "assert" && check.target?.locator).toEqual({ kind: "role", role: "status" });
+  });
+});
+
+describe("failures", () => {
+  const yaml = (onStepFailure: string) => `
+name: Failing
+baseURL: http://127.0.0.1:3000
+variables:
+  EMAIL: { from: env }
+settings:
+  onStepFailure: ${onStepFailure}
+steps:
+  - Go to /login
+  - Do something impossible
+  - Fill the email with {{EMAIL}}
+`;
+  const decisions = {
+    steps: {
+      s1: [{ action: "goto", url: "/login" }, { action: "done" }],
+      s2: [{ action: "fail", reason: "nothing like that on this page" }],
+      s3: [{ action: "fill", target: { role: "textbox", name: "Email" }, value: "{{EMAIL}}" }, { action: "done" }],
+    },
+  };
+
+  test("onStepFailure: stop leaves later steps not-run and skips the replay", async () => {
+    const { y, d } = writeCase("fail-stop", yaml("stop"), decisions);
+    const r = await run(y, d);
+    expect(r.trace.steps.map((s) => s.status)).toEqual(["passed", "failed", "not-run"]);
+    expect(r.trace.steps[1]!.failure).toContain("nothing like that");
+    expect(r.trace.status).toBe("incomplete");
+    expect(r.trace.replay).toBeNull();
+  });
+
+  test("onStepFailure: continue explores the remaining steps", async () => {
+    const { y, d } = writeCase("fail-continue", yaml("continue"), decisions);
+    const r = await run(y, d);
+    expect(r.trace.steps.map((s) => s.status)).toEqual(["passed", "failed", "passed"]);
+    expect(r.trace.status).toBe("incomplete");
+  });
+
+  test("a failing assertion is feedback for the model, not a crash (also with colour output)", async () => {
+    const { y, d } = writeCase(
+      "bad-assert",
+      `name: Bad assertion
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /login
+  - Verify the heading says "Goodbye"
+`,
+      {
+        steps: {
+          s1: [{ action: "goto", url: "/login" }, { action: "done" }],
+          s2: [
+            { action: "assert", kind: "text", target: { role: "heading", name: "Sign in" }, expected: "Goodbye" },
+            { action: "fail", reason: "the heading says Sign in" },
+          ],
+        },
+      },
+    );
+    const before = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = "1";
+    try {
+      const r = await run(y, d);
+      const rejected = r.events.filter((e) => e.type === "rejected").map((e) => (e as { message: string }).message);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]).toMatch(/toContainText/);
+      expect(rejected[0]).not.toMatch(/\u001b\[/);
+      expect(r.trace.steps[1]!.status).toBe("failed");
+    } finally {
+      if (before === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = before;
+    }
+  });
+
+  test("harness rejections go back to the model; done after a failed action is refused", async () => {
+    const { y, d } = writeCase(
+      "rejections",
+      `name: Rejections
+baseURL: http://127.0.0.1:3000
+variables:
+  EMAIL: { from: env }
+steps:
+  - Go to /login
+  - Fill the email
+`,
+      {
+        steps: {
+          s1: [{ action: "goto", url: "/login" }, { action: "done" }],
+          s2: [
+            { action: "fill", target: { role: "button", name: "Sign in" }, value: "x" }, // wrong role
+            { action: "fill", target: { role: "textbox", name: "Nope" }, value: "x" }, // unknown ref
+            { action: "fill", target: { role: "textbox", name: "Email" }, value: "{{EMIAL}}" }, // unknown variable
+            { action: "done" }, // refused: last action failed
+            { action: "fill", target: { role: "textbox", name: "Email" }, value: "{{EMAIL}}" },
+            { action: "done" },
+          ],
+        },
+      },
+    );
+    const r = await run(y, d);
+    const rejected = r.events.filter((e) => e.type === "rejected").map((e) => (e as { message: string }).message);
+    expect(rejected[0]).toMatch(/can't fill button "Sign in"/);
+    expect(rejected[1]).toMatch(/is not on the current page/);
+    expect(rejected[2]).toMatch(/unknown variable \{\{EMIAL\}\}; available: \{\{EMAIL\}\}/);
+    expect(rejected[3]).toMatch(/the last action failed/);
+    expect(r.trace.steps[1]!.status).toBe("passed");
+    expect(r.trace.steps[1]!.actions).toHaveLength(1);
+    expect(r.trace.status).toBe("complete");
+  });
+});
+
+describe("aria-ref selector (not in Playwright's typed API)", () => {
+  test("modal detection: native <dialog>.showModal() and aria-modal are modal, a banner is not", async () => {
+    const { browser } = await launchBrowser({ channel });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`<main><button>Behind</button></main>
+        <div role="dialog" aria-label="Cookies"><button>Accept</button></div>`);
+      let out = renderSnapshot(await takeSnapshot(page, new Redactor()), { compact: true, maxTokens: 10_000 });
+      expect(out).toContain('button "Behind"');
+      expect(out).not.toContain("[modal]");
+
+      await page.setContent(`<main><button>Behind</button></main>
+        <dialog id="d" aria-label="Confirm"><button>OK</button></dialog>
+        <script>document.getElementById("d").showModal()</script>`);
+      out = renderSnapshot(await takeSnapshot(page, new Redactor()), { compact: true, maxTokens: 10_000 });
+      expect(out).toContain("[modal]");
+      expect(out).not.toContain('button "Behind"');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("resolves refs, including frame-prefixed refs after navigation", async () => {
+    const { browser } = await launchBrowser({ channel });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`${site.url}/login`);
+      await page.goto(`${site.url}/forgot`);
+      await page.goto(`${site.url}/login`);
+      const yaml = await page.ariaSnapshot({ mode: "ai" });
+      const ref = /button "Sign in" \[ref=([^\]]+)\]/.exec(yaml)?.[1];
+      expect(ref).toBeDefined();
+      expect(await refLocator(page, ref!).count()).toBe(1);
+      expect(await refLocator(page, ref!).textContent()).toBe("Sign in");
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+test("decision logs were written for every run", () => {
+  const runs = readdirSync(join(tmp, "runs"));
+  expect(runs.length).toBeGreaterThanOrEqual(5);
+});

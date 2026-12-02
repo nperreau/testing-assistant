@@ -1,0 +1,14 @@
+name: Generate report
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /reports
+  - Generate the report
+  - Verify the heading "Report ready" is visible
+
+bench:
+  difficulty: 2
+  tags: [slow-content, auto-wait]
+  golden:
+    s1: [{ type: goto, url: /reports }]
+    s2: [{ type: click, target: report-generate }]
+    s3: [{ type: assert, kinds: [visible, text], target: report-heading, expected: Report ready }]

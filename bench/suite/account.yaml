@@ -1,0 +1,16 @@
+name: Delete account
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /account
+  - Delete the account and confirm
+  - Verify the status says "Account deleted"
+
+bench:
+  difficulty: 2
+  tags: [modal, lookalike-buttons]
+  golden:
+    s1: [{ type: goto, url: /account }]
+    s2:
+      - { type: click, target: account-delete-open }
+      - { type: click, target: confirm-delete }
+    s3: [{ type: assert, kinds: [visible, text], target: account-status, expected: Account deleted }]

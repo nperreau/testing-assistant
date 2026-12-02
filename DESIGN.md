@@ -1,0 +1,564 @@
+# Test Explorer — Design
+
+Turns plain-text test steps into a deterministic JSON **action trace** by exploring a live site once with an LLM and a real browser. The trace is later compiled into a script that runs in CI with no AI involved.
+
+```
+Test steps (text)
+   │
+   ▼
+[Explorer]   LLM + browser, runs once, step by step on the live site
+   │   per decision: snapshot page → LLM picks an element ref + action → harness turns
+   │   the ref into a stable locator → checks it targets exactly that element → acts → verifies
+   ▼
+Action trace (JSON)                ◄── this document
+   │
+   ▼
+[Compiler, no LLM] → Playwright / ATS / …        (later)
+   │
+   ▼
+CI run → on failure, re-explore the broken step  (later: healing)
+```
+
+## 1. Goals and non-goals
+
+**Goals**
+
+- Text steps + a base URL produce a trace of actions with stable, verified locators.
+- **Any LLM, fully local.** The model is a config entry; nothing in the explorer depends on a provider.
+- Work with **small local models**: the LLM makes one tiny, constrained decision at a time; the harness does everything else.
+- **Benchmark built in**, so models can be compared and the smallest reliable one chosen.
+- Secrets never reach the LLM and never appear in the trace.
+
+**Non-goals (for now)**
+
+- Healing broken steps in CI.
+- The compiler (the trace format is designed for it, see §8).
+- iframes, multiple tabs/popups, file uploads, drag and drop, canvas apps.
+
+## 2. Input: the test file
+
+Tests are YAML files.
+
+```yaml
+name: Login
+baseURL: http://localhost:3000
+variables:
+  EMAIL:    { from: env }                 # value read from env / .env
+  PASSWORD: { from: env, secret: true }
+settings:
+  onStepFailure: stop                     # stop (default) | continue
+saveState: .auth/user.json                # optional: save cookies/storage after the last step
+steps:
+  - Go to /login
+  - Log in with email {{EMAIL}} and password {{PASSWORD}}
+  - Verify the heading "Welcome" is visible
+```
+
+```yaml
+name: Edit profile
+baseURL: http://localhost:3000
+useState: .auth/user.json                 # optional: start already logged in
+steps:
+  - Go to /profile
+  - Change the display name to "Alice"
+  - Verify the text "Profile saved" is visible
+```
+
+- Each step gets a stable id (`s1`, `s2`, …). The step text is the unit of review (and later of healing).
+- `{{VAR}}` placeholders stay as placeholders everywhere: in the prompt, in the model's output and in the trace. Only the harness substitutes real values, at the moment it acts.
+
+### Preconditions: saved login state
+
+- `saveState: <path>` — after the last step passes, the explorer saves Playwright's `storageState` (cookies + local storage) to that path.
+- `useState: <path>` — the browser context starts from that saved state, so the test doesn't repeat the login.
+- Missing state file → `explore` fails before starting, naming the test that produces it.
+- State files contain live session tokens: they belong in `.gitignore`. The trace records only the path.
+- Later, the compiler maps these to Playwright's setup-project pattern (`storageState` + a setup test).
+
+### Setup requests
+
+Tests that change data (delete a user, place an order) can't be replayed against the same data: the exploration already consumed it. `setup` lists HTTP requests that run **before exploring and again before the replay**, with the browser context's cookies (so they act as the logged-in user):
+
+```yaml
+setup:
+  - { method: POST, url: /__reset }          # relative to baseURL; {{VAR}} allowed in url and body
+  - { method: POST, url: /api/users, body: { name: "Bob" } }
+```
+
+A request answering HTTP ≥ 400 stops the run. The trace records them under `preconditions.setup`; the compiler will map them to a `beforeEach`. The fixture site has `POST /__reset` (restores data, keeps sessions so saved login states stay valid).
+
+### Settings
+
+| Setting         | Values                     | Default | Meaning                                                                 |
+|-----------------|----------------------------|---------|-------------------------------------------------------------------------|
+| `onStepFailure` | `stop` \| `continue`       | `stop`  | After a failed step: end the run, or keep exploring the next steps     |
+
+Settings can also be overridden on the CLI (`--on-step-failure continue`). With `continue`, later steps run on whatever page the failed step left behind, so their results may be meaningless; the trace is marked `incomplete` either way.
+
+## 3. Architecture
+
+```
+src/
+  llm/
+    backends/        openai-compatible.ts, scripted.ts      (transport only)
+    strategies/      native-schema.ts, json-mode.ts, prompt-only.ts
+    decide.ts        DecisionModel: request → validated decision (+ retries)
+    log.ts           decision log (JSONL)
+    probe.ts         checks what a given endpoint actually supports
+  browser/
+    snapshot.ts      ariaSnapshot → parse → redact / compact / trim → text for the model
+    refs.ts          resolveRef(): snapshot ref → element (the one place that knows `aria-ref=`)
+    locators.ts      element → verified stable locator
+    perform.ts       executes an action on a locator
+    settle.ts        waits for the page to become quiet; diffs before/after
+  agent/
+    explore.ts       the step loop
+    prompt.ts        renders the prompt from snapshot + state
+    actions.schema.ts  Zod: what the model may return
+  trace/
+    trace.schema.ts  Zod: the trace format
+    replay.ts        runs a trace with no LLM (validation + benchmark)
+  cli.ts             explore | replay | probe | bench
+bench/
+  site/              local fixture site with graded difficulty
+  cases/             test files + golden expectations
+  run.ts
+```
+
+**Engine vs. interface.** `agent/explore.ts` never prints. It emits typed events (`stepStarted`, `decision`, `actionPerformed`, `harnessRejected`, `stepFinished`, `runFinished`, …). The CLI is one subscriber that renders them to the terminal; the later UI is another. Nothing in the engine changes when the UI arrives.
+
+**Stack:** Node 24, TypeScript, Playwright (library mode, Chromium, pinned to an exact version — currently 1.65.2), Zod v4 (validation, TS types and JSON Schema from one definition), Vitest for tests.
+
+## 4. LLM layer: provider decoupling
+
+Three layers; the agent only knows the top one.
+
+```
+Agent ──► DecisionModel.decide(request) ──► JsonStrategy ──► Backend
+```
+
+```ts
+interface Backend {                      // transport only
+  chat(messages: Msg[], opts: { jsonSchema?: object; jsonMode?: boolean }): Promise<RawReply>
+}
+interface DecisionModel {                // what the agent calls
+  decide<T>(messages: Msg[], schema: ZodType<T>): Promise<Decided<T>>
+}
+```
+
+**Backends**
+
+- `openai-compatible`: `/v1/chat/completions`. Covers LM Studio, llama.cpp server, vLLM and hosted APIs.
+- `ollama`: Ollama's native `/api/chat`, with `num_ctx` per request (`contextLength`, default 8192). **Not** Ollama's OpenAI-compatible endpoint: measured on 2026-12-02, it silently truncates every prompt to 2048 tokens and ignores per-request context settings; the catalog page (4.7k tokens) arrived cut in half with no error. The decision layer also warns when a server counts far fewer prompt tokens than were sent.
+- `scripted`: replays a fixed list of decisions from a file. Tests the harness with no model at all, so failures in real runs belong to the model, not the harness.
+- Hosted adapters (Anthropic, OpenAI, …) can be added later behind the same interface.
+
+**JSON strategies** (how valid JSON is obtained)
+
+| Strategy        | Server does                          | Harness does                                  |
+|-----------------|--------------------------------------|-----------------------------------------------|
+| `native-schema` | enforces the JSON Schema             | validates anyway                              |
+| `json-mode`     | guarantees syntactically valid JSON  | puts schema in prompt, validates              |
+| `prompt-only`   | nothing                              | puts schema in prompt, extracts JSON, validates |
+
+Every strategy validates with Zod. On failure, the Zod error is sent back to the model and the call retried (default max 2 retries). Support differs between servers and versions, so `probe` tests an endpoint and reports which strategy it really honors.
+
+**Choosing a model (CLI)**
+
+```
+--provider <preset> --model <id> [--endpoint URL]   ad hoc, no config: ollama, lmstudio, llamacpp, vllm,
+                                                     openai, openrouter, openai-compatible (needs --endpoint)
+--model <name>                                       an entry under models: in explorer.config.yaml
+--model scripted:<file>                              the scripted fake
+(nothing)                                            defaultModel from the config
+```
+
+Flags `--endpoint`, `--json`, `--api-key-env`, `--temperature`, `--max-tokens`, `--timeout-ms` override the config entry. API keys are only read from environment variables (or `.env`); the config and CLI name the variable, never the key.
+
+**Model config**
+
+```yaml
+defaultModel: qwen-7b
+models:
+  qwen-7b:  { backend: ollama, model: qwen2.5:7b, contextLength: 8192, json: auto }
+  my-vllm:  { backend: openai-compatible, endpoint: http://gpu-box:8000/v1, model: Qwen/Qwen2.5-14B-Instruct }
+  gpt-mini: { backend: openai-compatible, provider: openai, model: gpt-4.1-mini, apiKeyEnv: OPENAI_API_KEY }
+  scripted: { backend: scripted, file: bench/cases/login.decisions.json }
+```
+
+Tunable per model: `json` (default `auto`), `temperature` (default 0, `null` = don't send), `maxTokens` (1024), `timeoutMs` (120 s), `maxRetries` (2), `requireReason` (§6), `extraBody` (server-specific request fields).
+
+**`auto` strategy:** starts with `native-schema`; when the server answers 400/422 it steps down to `json-mode`, then `prompt-only`, warns once, and remembers the choice.
+
+**Errors:** an unreachable server, bad credentials, an unknown model (404) or a timeout stop the run with a clear message (`ProviderError`). A reply that stays invalid after the retries fails the step (`ModelError`). Replies are parsed leniently: `<think>` blocks, code fences and chatter around the JSON object are tolerated.
+
+**Decision log.** Every call appends one JSONL line: run id, step id, model, prompt variant, full messages, raw output, parsed decision, valid?, validation error, attempt number, latency, prompt/completion tokens. The benchmark and debugging both read this.
+
+## 5. Page snapshot
+
+The snapshot comes from **Playwright's own accessibility snapshot**: `page.ariaSnapshot({ mode: "ai", boxes: true })` (public API, checked in Playwright 1.65.2). Using Playwright's computation means the roles and names the model sees are exactly the ones `getByRole` will match later, and Playwright maintains it.
+
+### What it gives us
+
+A YAML tree of the accessibility tree, with a ref on each element:
+
+```yaml
+- main [ref=e1]:
+  - heading "Sign in" [level=1] [ref=e2]
+  - form "Sign in" [ref=e3]:
+    - textbox "Email" [ref=e4]: alice@example.com
+    - textbox "Password" [ref=e5]
+    - button "Sign in" [ref=e6]
+  - link "Forgot password?" [ref=e7]:
+    - /url: /forgot
+```
+
+- Roles, accessible names, states (`[checked]`, `[disabled]`, `[expanded]`, `[selected]`, `[level=N]`), input values, link URLs.
+- Ancestors come for free from the tree (form, dialog, row, list item, landmark), which the prompt and scoped locators both use.
+- `boxes: true` adds each element's viewport position, used for trimming (below) and stripped before the model sees the snapshot.
+
+### Refs
+
+- Refs are strings produced by Playwright: `e6` on a first page load, frame-prefixed like `f2e28` after navigations. Treat them as opaque strings. Refs stay the same across snapshots of the same document.
+- The harness resolves a ref with the `aria-ref=e6` selector. **This selector is not in Playwright's typed public API** (it is registered in the selector engines and used by Playwright's own MCP server). It sits behind one function, `resolveRef()`, and is covered by a test so a Playwright upgrade that breaks it fails loudly. Playwright is pinned to an exact version.
+- Refs are only valid for the snapshot they came from.
+
+### Post-processing before the model sees it
+
+`snapshot.ts` parses the YAML into a tree, transforms it, and prints it back:
+
+1. **Redact.** Any text equal to a variable's value becomes `{{VAR}}` (all variables, secret or not). Password fields never show a value. Applied to the whole tree, including headings and messages.
+2. **Compact** (a benchmark knob). Drop `generic` wrappers without names, collapse single-child chains, drop `/url` lines.
+3. **Trim to budget** — `maxSnapshotTokens` (estimated as chars/4). Priority:
+   1. If a modal dialog is open, only its subtree (the background is inert anyway).
+   2. Nodes inside the viewport (from boxes).
+   3. Nodes in the same container as the last action.
+   4. The rest, then `# … N more elements not shown`.
+4. Strip boxes.
+
+### Known limits of AI mode
+
+- It can omit an element's name when it repeats its printed children (a heading containing a link). The full name for locators is read separately for the chosen element only (§8).
+- It includes iframes. They stay out of scope for now. Ref prefixes don't tell main-frame and iframe refs apart, so the harness detects an `iframe` ancestor in the parsed tree and rejects such refs with a clear error.
+- Table rows have no name in AI mode (their name would repeat their cells). Scoped locators use the row's first cell text instead (§8).
+- **Input values are shown in plain text, passwords included.** Redaction (below) is therefore mandatory, not cosmetic.
+
+## 6. Decisions: what the model may return
+
+A discriminated union (Zod), one action per call:
+
+```ts
+// ref = a Playwright snapshot ref, e.g. "e6"
+{ action: "goto",   url }                                   // relative URLs resolved against baseURL
+{ action: "click",  ref }
+{ action: "fill",   ref, value }                            // value may contain {{VAR}}
+{ action: "select", ref, option }
+{ action: "check",  ref, checked }
+{ action: "press",  key, ref? }
+{ action: "assert", kind: "visible"|"hidden"|"text"|"value"|"url", ref?, expected? }
+{ action: "done" }
+{ action: "fail",   reason }                                // the step can't be done on this page
+```
+
+Optional `reason` field (first in the schema, ≤ 1 sentence). With `requireReason: true` it becomes mandatory and the prompt asks the model to start by saying whether the step is already complete. Small models often pick better when they write a sentence first, at a token cost. It is a per-model knob, decided by benchmark. It is logged but not stored in the trace.
+
+### Prompt
+
+- A short, fixed system prompt (rules + the action list), identical across steps so local servers can reuse the prompt cache.
+- The user message, in this order (small models weigh the end most): URL/title, the snapshot, **the whole list of test steps with the current one marked and later ones labelled "later, not now"**, variable names, last error, the current step, actions already done for it, and the question: does that complete the step? If yes `done`, else the one next action.
+- **Assertions come only from step text.** The prompt says: use `assert` only when the step asks to check or verify something. Observed effects of actions are recorded (§9) but never become assertions on their own.
+- Prompt variants are versioned files (`prompts/v1.md`, …) so they can be benchmarked like models.
+
+## 7. The explorer loop
+
+```
+context = newContext(useState?)
+for step in steps:
+  history = []
+  for i in 1..MAX_ACTIONS_PER_STEP (default 8):
+    snap     = snapshot(page)
+    decision = model.decide(prompt(step, snap, history, lastError), ActionSchema)
+    if done: break
+    if fail: mark step failed → onStepFailure
+    check decision against the harness rules     → on violation: lastError = …, continue
+    target   = resolve(snap, decision.ref)
+    locator  = synthesizeLocator(target)        → none found: lastError = …, continue
+    before   = observe(page)
+    perform(locator, decision, variables)        → throws: lastError = …, continue
+    settle(page)
+    effect   = diff(before, observe(page))
+    verify(decision, effect)                     → fails: lastError = …, continue
+    trace.add(step, decision, locator, effect)
+    history.push(summary)
+  if loop exhausted without done: mark step failed → onStepFailure
+if every step passed:
+  replay(trace) in a fresh browser context → must pass
+  if saveState: save storageState
+```
+
+**`onStepFailure`** (test setting, default `stop`): `stop` ends the run and writes the trace so far; `continue` moves on to the next step. A failed step keeps the actions it did manage, its failure reason (the model's `fail` reason, or the last harness error), and `status: "failed"`. Any failure marks the whole trace `incomplete`; an incomplete trace is not replayed and can't be compiled.
+
+### Harness rules (checked before acting)
+
+- `ref` exists in the current snapshot and is not inside an iframe; `fill`/`select`/`check` need an input-like role, `assert` may target any node.
+- Every `{{VAR}}` in a value is a declared variable.
+- The action fits the element (`fill` on a textbox, `select` on a combobox/listbox, `check` on a checkbox/radio/switch).
+- Loop detection: the same action on the same element twice in a row with no observed effect is rejected.
+
+- `done` is refused while the previous action failed: otherwise a step could pass with its key action missing. The model must fix the action or reply `fail`.
+
+Every rejection becomes `Last error:` in the next prompt, in plain words ("ref 12 does not exist", "unknown variable {{EMIAL}}; available: EMAIL, PASSWORD").
+
+### Settle
+
+After each action: wait for any navigation's `load` state, then until DOM mutations are quiet for 300 ms (max 5 s). Both configurable.
+
+### Verify
+
+| Action   | Check                                                                 |
+|----------|------------------------------------------------------------------------|
+| `fill`   | input value equals the substituted value                               |
+| `select` / `check` | element state changed as requested                           |
+| `click`  | records the observed effect (URL change, dialog opened/closed, elements appeared/disappeared). No effect is allowed but noted. |
+| `assert` | runs immediately with Playwright's `expect`, must pass                 |
+| `goto`   | final URL matches (after redirects, recorded as observed)              |
+
+## 8. Locator synthesis
+
+**Inputs for the chosen element** (read once per action, only for that element):
+
+- Role and **full** accessible name: `page.locator('aria-ref=e6').ariaSnapshot({ depth: 0 })` in default mode, first line parsed (e.g. `- button "Sign in"`). Same computation `getByRole` uses, and default mode doesn't omit names.
+- DOM facts via `evaluate`: tag, test id attribute, `id`, `type`, `placeholder`, associated `<label>` text, own text.
+- Ancestors from the snapshot tree (named dialog, form, row, list item, landmark).
+
+Candidates in priority order:
+
+1. `getByTestId` (configurable attribute, default `data-testid`)
+2. `getByRole(role, { name, exact: true })`
+3. `getByLabel(text, { exact: true })`
+4. `getByPlaceholder(text, { exact: true })`
+5. `getByText(text, { exact: true })`
+6. Scoped: a unique container locator + one of 1–5 inside it, e.g. `getByRole('row', { name: /Alice/ }).getByRole('button', { name: 'Delete' })`. Containers are the element's ancestors in the snapshot tree, nearest first: dialog, form, row, list item, landmark, region.
+7. `nth()` on the best non-unique candidate — accepted but flagged `fragile: true`.
+
+**A candidate is accepted only if** it matches exactly one element **and** that element is the chosen ref (`locator.evaluate((el, t) => el === t, handle)`). Unique-but-wrong is rejected.
+
+The first accepted candidate becomes the locator; up to 3 other accepted ones are kept as `alternates` (useful later for healing).
+
+Locators are stored as **data**, not code, so any compiler can render them:
+
+```ts
+type Locator =
+  | { kind: "testid";      value: string }
+  | { kind: "role";        role: string; name?: string; exact?: boolean }
+  | { kind: "label";       text: string; exact?: boolean }
+  | { kind: "placeholder"; text: string; exact?: boolean }
+  | { kind: "text";        text: string; exact?: boolean }
+  | { kind: "within";      container: Locator; inner: Locator }
+  | { kind: "nth";         base: Locator; index: number }
+```
+
+**Assertions** put an unnamed role (`getByRole('status')`) ahead of the element's own text: locating an element by the very text being asserted would make the check say little. `assert text "Deleted Bob"` on a status element becomes `getByRole('status')` + `toContainText('Deleted Bob')`.
+
+Because names come from Playwright's own snapshot, role locators should match on the first try in nearly all cases. The benchmark's "locator quality" metric tracks how often we fall back further down the list.
+
+## 9. Trace format
+
+```json
+{
+  "version": 1,
+  "name": "Login",
+  "status": "complete",
+  "baseURL": "http://localhost:3000",
+  "variables": { "EMAIL": { "secret": false }, "PASSWORD": { "secret": true } },
+  "preconditions": { "useState": null },
+  "saveState": ".auth/user.json",
+  "meta": { "createdAt": "2026-12-02T14:00:00Z", "model": "qwen-7b", "promptVariant": "v1",
+            "tool": "0.1.0", "playwright": "1.65.2" },
+  "steps": [
+    {
+      "id": "s2",
+      "text": "Log in with email {{EMAIL}} and password {{PASSWORD}}",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s2.a1",
+          "type": "fill",
+          "target": {
+            "locator":    { "kind": "role", "role": "textbox", "name": "Email", "exact": true },
+            "alternates": [{ "kind": "label", "text": "Email", "exact": true }],
+            "fragile":    false,
+            "fingerprint": {
+              "tag": "input", "role": "textbox", "name": "Email",
+              "attrs": { "id": "email", "type": "email", "autocomplete": "username" },
+              "container": "form \"Sign in\"", "text": ""
+            }
+          },
+          "value": "{{EMAIL}}",
+          "observed": { "url": "http://localhost:3000/login" }
+        },
+        {
+          "id": "s2.a3",
+          "type": "click",
+          "target": { "locator": { "kind": "role", "role": "button", "name": "Sign in", "exact": true }, "...": "..." },
+          "observed": { "urlChanged": "http://localhost:3000/dashboard", "appeared": ["heading \"Welcome\""] },
+          "suggestedAssertions": [{ "kind": "url", "expected": "/dashboard" }]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `status`: `complete` or `incomplete` (any step failed). Each step has `passed` or `failed`, and failed steps carry a `failure` reason.
+- `fingerprint` describes the element as it was (for healing later), including its ancestor path from the snapshot.
+- `observed` is what actually happened; `suggestedAssertions` are derived from it for a human to review. They are **not** assertions: only `assert` actions, which come from step text, are.
+- No real values anywhere — only `{{VAR}}`.
+
+## 10. Replay
+
+`replay` runs a trace with plain Playwright and no LLM: substitutes variables, resolves each stored locator, performs the action, runs explicit assertions. Used:
+
+- At the end of every exploration, in a fresh browser context: a trace that doesn't replay is not a valid result.
+- By the end-to-end benchmark.
+
+It is also a reference implementation of the semantics the compiler must reproduce.
+
+## 11. Benchmark
+
+Built in Milestones 3–4. Two questions: *which model* and *which prompt* — measured, not judged from single runs.
+
+### Fixture site (`bench/site/`)
+
+Server-rendered pages, no dependencies (`server.ts` for the logged-in app, `pages.ts` for public benchmark pages):
+
+| Case (`bench/suite/`) | Page | What makes it hard | Difficulty |
+|---|---|---|---|
+| `login` | `/login` | baseline labelled form; multi-action step | 1 |
+| `profile` | `/profile` | logged in via `setup`; fill + save | 1 |
+| `signup` | `/signup` | placeholders only; checkbox inside its label; 5 actions in one step | 2 |
+| `account` | `/account` | modal confirm; a lookalike "Delete" button behind it | 2 |
+| `reports` | `/reports` | content appears 1.5 s after the click | 2 |
+| `users` | `/users` | identical "Delete" per table row → scoped locator | 2 |
+| `preferences` | `/preferences` | native select, custom (div) dropdown, checkbox; six single-action steps | 3 |
+| `catalog` | `/catalog` | 60 products with identical buttons; ~4.7k-token prompt | 3 |
+
+Elements carry `data-bench-id`; goldens refer to them. They never appear in the aria snapshot and locator synthesis ignores them. `POST /__reset` restores data (sessions survive).
+
+### Cases
+
+A case is a normal test file plus a `bench:` section (ignored by `explore`). A nested list is a group whose actions may come in any order; groups come in order:
+
+```yaml
+bench:
+  difficulty: 1
+  tags: [form, labels, assertion]
+  golden:
+    s1: [{ type: goto, url: /login }]
+    s2:
+      - [ { type: fill, target: email-input, value: "{{EMAIL}}" },
+          { type: fill, target: password-input, value: "{{PASSWORD}}" } ]
+      - { type: click, target: sign-in-button }
+    s3: [{ type: assert, kinds: [visible, text], target: welcome-heading, expected: Welcome }]
+```
+
+`target` may be a list of acceptable bench ids. Assertion texts match loosely (either contains the other, case-insensitive). Logged-in cases log in through `setup` (`POST /login` with a form body) instead of depending on another case's saved state, so every case runs on its own.
+
+### Reference model
+
+`ReferenceModel` answers every decision from the golden, resolving bench ids to snapshot refs on the live page. It must pass every case end to end (a test enforces this): that proves the cases, the goldens and the scoring agree before any LLM is measured.
+
+### Two modes
+
+- **End-to-end** (`bench --mode e2e`): a full exploration per case × model × prompt × run. The explorer's `beforeAction` hook records which `data-bench-id` each action targeted. A step is correct when the explorer passed it **and** its actions match the golden exactly (no missing, wrong or extra actions). A case passes when every step is correct and the replay passes.
+- **Decisions** (`bench --mode decisions`): `bench record` runs the reference model and saves every decision point — the prompt's content as data (`PromptState`) plus every acceptable answer — to `bench/decisions/points.jsonl` (63 points; site origin normalised, no secrets). Scoring re-renders each point with the current system prompt variant, the current message layout (`buildMessages`) and `requireReason`, so those changes are measured without a browser in seconds. **Frozen at recording time** (re-run `bench record` after changing them, or they won't show offline): the rendered snapshot text (rendering, compacting, trimming), the "already done" history lines, the fixture pages. Doesn't measure error recovery; end-to-end does.
+
+Decision outcomes: `correct`, `overshoot` (acted when the step was already complete), `premature-done`, `gave-up`, `wrong`, `invalid` (no valid JSON after retries).
+
+### Metrics, per model × prompt variant (× requireReason)
+
+- End-to-end: cases passed, steps correct, step failures by kind (extra / wrong / missing / explorer failed), first-try valid JSON, retries per decision, harness rejections per step, fragile locators, locator kinds, median seconds per decision, prompt tokens per decision, total time.
+- Decisions: overall accuracy, *next action right* (points expecting an action), *stops correctly* (points expecting `done`), counts per outcome, first-try valid JSON, latency, prompt tokens. Plus a per-case matrix.
+- `--runs N` repeats everything (temperature 0 is not guaranteed deterministic across servers).
+
+Output: `bench/results/<timestamp>-<mode>/results.json` (every run / point) and `report.md` (summary, per-case matrix, every failure with its reason).
+
+### Baseline (2026-12-02, prompt v1, Ollama native API, 8192 context)
+
+Harness and prompt unchanged from Milestone 2; one run per case at temperature 0.
+
+| Model | Decisions correct | Next action right | Stops correctly | E2E cases passed | E2E steps correct | Failing steps: extra / wrong / missing / other |
+|---|---|---|---|---|---|---|
+| qwen2.5:7b | 70% | 92% | 41% | 0/8 | 41% | 6 / 2 / 1 / 0 |
+| mistral (7B) | 62% | 86% | 30% | 0/8 | 26% | 7 / 2 / 0 / 1 |
+| qwen (4B, older) | 14% | 19% | 7% | – | – | – |
+
+(Steps after a failed one don't run, so they aren't in the breakdown.)
+
+The bottleneck is knowing when a step is finished: models pick the right next action most of the time but keep acting after the step is complete (re-asserting, signing out after logging in, re-clicking "Generate"). That's the first thing to improve, measured by "stops correctly".
+
+## 12. CLI
+
+The CLI is the first interface. It is a batch tool, not a chat: write a test file, run `explore`, get a trace file. A UI comes later on top of the same engine (§13).
+
+### Typical session
+
+```powershell
+npx explorer explore tests/login.yaml --model qwen-7b --headed
+```
+
+```
+Login — model qwen-7b
+ s1  Go to /login
+     ✓ goto /login                                  → http://localhost:3000/login
+ s2  Log in with email {{EMAIL}} and password {{PASSWORD}}
+     ✓ fill  getByRole('textbox', { name: 'Email' })     = {{EMAIL}}
+     ✓ fill  getByRole('textbox', { name: 'Password' })  = {{PASSWORD}}
+     ✓ click getByRole('button', { name: 'Sign in' })    → /dashboard
+ s3  Verify the heading "Welcome" is visible
+     ✓ assert visible getByRole('heading', { name: 'Welcome' })
+ Replay in fresh browser … ✓
+ Wrote tests/login.trace.json   (5 actions, 0 fragile locators, 6 LLM calls, 14.2 s)
+```
+
+Outputs: `tests/<name>.trace.json` (the result) and `runs/<id>/decisions.jsonl` (every prompt and answer). Variable values come from the environment or a `.env` file. On failure, the terminal shows the step, the reason, and the trace is written as `incomplete`; the user rewords the step and runs again.
+
+### Commands
+
+```
+explore <test.yaml> --model qwen-7b [--headed] [--out trace.json] [--on-step-failure stop|continue]
+replay  <trace.json> [--headed]
+probe   --model qwen-7b                          # which JSON strategy works on this endpoint
+bench   [--mode e2e|decisions] --models qwen-7b,reference | --provider ollama --model qwen2.5:7b,mistral
+        [--cases login,users] [--runs N] [--prompts v1,v2] [--require-reason true|false] [--out DIR]
+bench record                                     # re-record decision points with the reference model
+```
+
+## 13. Milestones
+
+1. ✅ **Skeleton with no LLM** (done 2026-12-02: 19 tests; login, profile and users cases explore and replay; no secret reaches the trace, log or events). Trace + action schemas, test-file loader, `scripted` backend, snapshot (ariaSnapshot + redact/compact/trim), `resolveRef`, locator synthesis, perform/settle/verify, explore loop, `onStepFailure`, `saveState`/`useState`, replay, fixture `login` + `profile` pages. *Done when* `explore` on the login case with the scripted model writes a trace that `replay` passes, and the profile case runs from the saved state.
+2. 🔶 **Real models** (in progress, 2026-12-02). Done: `openai-compatible` backend with provider presets, the JSON strategies plus `auto`, `probe`, CLI model selection, tests against a fake server. First real run: `qwen2.5:7b` on Ollama passes `probe`, but on the login case it doesn't stop at step boundaries reliably: it either runs ahead into later steps or ends a step too late. This is the first prompt-tuning target for the benchmark. Original scope: `openai-compatible` backend, the three JSON strategies, `probe`, decision log. *Done when* one local model completes the login case.
+3. ✅ **End-to-end benchmark** (done 2026-12-02): 8 graded cases, goldens, reference model at 100%, `bench --mode e2e`, report.
+4. ✅ **Decision bench** (done 2026-12-02): `bench record`, 63 decision points, `bench --mode decisions`.
+5. Later: compiler to Playwright, healing.
+6. Later: a local UI on top of the same engine — step list, live browser view, actions appearing as they're found, edit a failed step or add a hint and re-run only that step, accept/reject actions. To be designed separately.
+
+## 14. Decisions log
+
+| Topic                 | Decision                                                                 | Section |
+|-----------------------|--------------------------------------------------------------------------|---------|
+| Test file format      | YAML                                                                     | §2      |
+| Preconditions / auth  | Supported via `saveState` / `useState` (Playwright `storageState`)       | §2      |
+| Assertions            | Only from step text; observed effects are suggestions only              | §6, §9  |
+| Step failure          | Test setting `onStepFailure`, default `stop`; CLI override               | §2, §7  |
+| Snapshot and names    | Playwright `ariaSnapshot({ mode: "ai" })`; full names via default-mode snapshot of the chosen element | §5, §8 |
+| Healing, compiler     | Out of scope for now                                                     | §1      |
+| Interface             | CLI first (batch, file in → file out); a UI designed later on the same engine | §12, §13 |
+| Data-changing tests   | `setup` HTTP requests before exploring and before the replay (added during M1) | §2 |
+| Ollama                | Native `/api/chat` with `num_ctx`, not its OpenAI-compatible endpoint (truncates to 2048 tokens) | §4 |
+| Benchmark scoring     | By targeted element (`data-bench-id`), exact action match per step; reference model must score 100% | §11 |
+
+## 15. Open questions
+
+- **`aria-ref=` selector** is not in Playwright's typed API. If a future version drops it, fallback: resolve refs through `boxes` + `elementFromPoint`, or match the snapshot node to the DOM by role+name+position. Decide only if needed.
+- **Saved state expiry:** sessions in a saved state file expire. Should `explore` detect a stale state (e.g. redirected to login on the first `goto`) and say so, or is a failing first step clear enough?

@@ -1,0 +1,20 @@
+name: Login
+baseURL: http://127.0.0.1:3000
+variables:
+  EMAIL:    { from: env }
+  PASSWORD: { from: env, secret: true }
+steps:
+  - Go to /login
+  - Log in with email {{EMAIL}} and password {{PASSWORD}}
+  - Verify the heading "Welcome" is visible
+
+bench:
+  difficulty: 1
+  tags: [form, labels, assertion]
+  golden:
+    s1: [{ type: goto, url: /login }]
+    s2:
+      - [ { type: fill, target: email-input, value: "{{EMAIL}}" },
+          { type: fill, target: password-input, value: "{{PASSWORD}}" } ]
+      - { type: click, target: sign-in-button }
+    s3: [{ type: assert, kinds: [visible, text], target: welcome-heading, expected: Welcome }]

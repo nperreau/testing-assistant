@@ -1,0 +1,21 @@
+name: Sign up
+baseURL: http://127.0.0.1:3000
+variables:
+  NEW_PASSWORD: { from: env, secret: true }
+steps:
+  - Go to /signup
+  - Create an account for "Dana Lee" with email "dana@example.com" and password {{NEW_PASSWORD}}, accepting the terms
+  - Verify the heading "Account created" is visible
+
+bench:
+  difficulty: 2
+  tags: [form, placeholders-only, checkbox, multi-action]
+  golden:
+    s1: [{ type: goto, url: /signup }]
+    s2:
+      - [ { type: fill, target: signup-name, value: Dana Lee },
+          { type: fill, target: signup-email, value: dana@example.com },
+          { type: fill, target: signup-password, value: "{{NEW_PASSWORD}}" },
+          { type: check, target: signup-terms, checked: true } ]
+      - { type: click, target: signup-submit }
+    s3: [{ type: assert, kinds: [visible, text], target: signup-done-heading, expected: Account created }]

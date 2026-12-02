@@ -1,0 +1,16 @@
+{
+  "steps": {
+    "s1": [
+      { "action": "goto", "url": "/users" },
+      { "action": "done" }
+    ],
+    "s2": [
+      { "action": "click", "target": { "role": "button", "name": "Delete", "inRow": "Bob" } },
+      { "action": "done" }
+    ],
+    "s3": [
+      { "action": "assert", "kind": "text", "target": { "role": "status" }, "expected": "Deleted Bob" },
+      { "action": "done" }
+    ]
+  }
+}

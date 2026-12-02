@@ -1,0 +1,88 @@
+# Test Explorer
+
+Turns plain-text test steps into a verified JSON action trace by exploring a live site once with an LLM and a real browser. See [DESIGN.md](DESIGN.md).
+
+Status: **Milestones 1, 3 and 4 done; Milestone 2 in progress.** The full loop works, real models plug in (Ollama, LM Studio, llama.cpp, vLLM, hosted APIs), and a benchmark measures them. No local model passes a whole benchmark case yet: they pick the right next action most of the time but don't stop when a step is done. See the baseline in [DESIGN.md §11](DESIGN.md).
+
+## Setup
+
+```powershell
+npm install
+```
+
+The browser is set in `explorer.config.yaml` (`channel: chrome` uses the installed Chrome). To use Playwright's bundled Chromium instead, run `npx playwright install chromium` and remove that line.
+
+## Choosing the model
+
+Every `explore` and `probe` takes a model in one of these forms:
+
+| Form | Example |
+|------|---------|
+| A provider preset, no config needed | `--provider ollama --model qwen2.5:7b` |
+| Any OpenAI-compatible server | `--provider openai-compatible --endpoint http://gpu-box:8000/v1 --model my-model` |
+| A named model from `explorer.config.yaml` | `--model qwen-7b` |
+| The scripted fake (no LLM) | `--model scripted:bench/cases/login.decisions.json` |
+| Nothing | uses `defaultModel` from the config |
+
+Presets (default endpoint): `ollama` (localhost:11434, native API), `lmstudio` (localhost:1234), `llamacpp` (localhost:8080), `vllm` (localhost:8000), `openai`, `openrouter` (key from `OPENAI_API_KEY` / `OPENROUTER_API_KEY`).
+
+`ollama` talks to Ollama's native API on purpose: Ollama's OpenAI-compatible endpoint silently cuts prompts to 2048 tokens, which is less than many page snapshots. Set the context with `--context-length` (default 8192).
+
+Options that override the config: `--endpoint`, `--json auto|native-schema|json-mode|prompt-only`, `--api-key-env VAR`, `--temperature N|none`, `--max-tokens N`, `--timeout-ms N`, `--context-length N` (Ollama). API keys are only ever read from environment variables (or a `.env` file), never from the command line or the config.
+
+Check what a server supports before exploring:
+
+```powershell
+npm run explorer -- probe --provider ollama --model qwen2.5:7b
+```
+
+## Try it on the fixture site
+
+```powershell
+npm run site
+```
+
+In a second terminal:
+
+```powershell
+npm run explorer -- explore bench/cases/login.yaml --model scripted:bench/cases/login.decisions.json
+npm run explorer -- explore bench/cases/profile.yaml --model scripted:bench/cases/profile.decisions.json
+npm run explorer -- explore bench/cases/users.yaml --model scripted:bench/cases/users.decisions.json
+npm run explorer -- replay bench/cases/users.trace.json
+npm run explorer -- explore bench/cases/login.yaml --provider ollama --model qwen2.5:7b --out runs/login.qwen.trace.json
+```
+
+Add `--headed` to watch the browser. `login` saves the session to `.auth/alice.json`; `profile` and `users` start from it.
+
+Outputs: the trace (`bench/cases/<name>.trace.json` by default) and `runs/<run-id>/decisions.jsonl` (every prompt and answer, secrets redacted). The `*.trace.json` files in `bench/cases` are sample outputs, not goldens.
+
+## Benchmark
+
+Eight graded cases in `bench/suite/` (forms, placeholder-only inputs, native and custom dropdowns, a modal, slow content, table rows, a large catalog), each with golden actions. The benchmark starts its own fixture site.
+
+```powershell
+npm run explorer -- bench --mode decisions --provider ollama --model qwen2.5:7b,mistral:latest
+```
+
+```powershell
+npm run explorer -- bench --mode e2e --provider ollama --model qwen2.5:7b,mistral:latest
+```
+
+- `decisions` (seconds): re-asks 63 recorded decision points offline. Use it to compare models and prompt changes quickly; key columns: *next action right* and *stops correctly*. It picks up changes to the system prompt (`prompts/*.md`), the message layout (`buildMessages`) and `--require-reason`. The snapshot text and the "already done" lines are frozen when recorded: after changing how snapshots or history lines are rendered, run `bench record` first.
+- `e2e` (minutes): full explorations, scored step by step against the goldens, plus the replay.
+- Options: `--models name1,name2` (config names, or `reference`), `--cases login,users`, `--runs N`, `--prompts v1,v2` (files in `prompts/`), `--require-reason true|false`.
+- `--models reference` runs the golden-driven reference model; it must pass every case (the tests check this).
+- After changing the fixture pages or the snapshot code: `npm run explorer -- bench record` re-records the decision points.
+
+Each run writes `bench/results/<timestamp>-<mode>/report.md` (summary, per-case matrix, every failure with its reason) and `results.json`.
+
+`bench/suite/` is the benchmark; `bench/cases/` holds the small CLI examples (login → profile/users with a saved login state).
+
+## Tests
+
+```powershell
+npm test
+npm run typecheck
+```
+
+The tests start their own fixture site and fake model servers; no real LLM is needed. They include the reference model passing every benchmark case.

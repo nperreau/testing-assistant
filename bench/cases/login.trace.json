@@ -1,0 +1,231 @@
+{
+  "version": 1,
+  "name": "Login",
+  "status": "complete",
+  "baseURL": "http://127.0.0.1:3000",
+  "variables": {
+    "EMAIL": {
+      "secret": false
+    },
+    "PASSWORD": {
+      "secret": true
+    }
+  },
+  "preconditions": {
+    "useState": null,
+    "setup": []
+  },
+  "saveState": "../../.auth/alice.json",
+  "replay": {
+    "passed": true
+  },
+  "meta": {
+    "createdAt": "2026-12-02T15:03:27.561Z",
+    "model": "scripted:bench/cases/login.decisions.json",
+    "promptVariant": "v1",
+    "tool": "0.1.0",
+    "playwright": "1.65.2",
+    "browser": "chrome 157.0.8103.81"
+  },
+  "steps": [
+    {
+      "id": "s1",
+      "text": "Go to /login",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s1.a1",
+          "type": "goto",
+          "url": "/login",
+          "observed": {
+            "url": "http://127.0.0.1:3000/login",
+            "urlChanged": "http://127.0.0.1:3000/login",
+            "appeared": [
+              "heading \"Sign in\""
+            ]
+          },
+          "suggestedAssertions": [
+            {
+              "kind": "url",
+              "expected": "/login"
+            },
+            {
+              "kind": "visible",
+              "expected": "Sign in"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s2",
+      "text": "Log in with email {{EMAIL}} and password {{PASSWORD}}",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s2.a1",
+          "type": "fill",
+          "target": {
+            "locator": {
+              "kind": "role",
+              "role": "textbox",
+              "name": "Email",
+              "exact": true
+            },
+            "alternates": [
+              {
+                "kind": "label",
+                "text": "Email",
+                "exact": true
+              }
+            ],
+            "fragile": false,
+            "fingerprint": {
+              "tag": "input",
+              "role": "textbox",
+              "name": "Email",
+              "attrs": {
+                "id": "email",
+                "name": "email",
+                "type": "email",
+                "autocomplete": "username"
+              },
+              "ancestors": [
+                "form \"Sign in\"",
+                "main"
+              ]
+            }
+          },
+          "value": "{{EMAIL}}",
+          "observed": {
+            "url": "http://127.0.0.1:3000/login"
+          }
+        },
+        {
+          "id": "s2.a2",
+          "type": "fill",
+          "target": {
+            "locator": {
+              "kind": "role",
+              "role": "textbox",
+              "name": "Password",
+              "exact": true
+            },
+            "alternates": [
+              {
+                "kind": "label",
+                "text": "Password",
+                "exact": true
+              }
+            ],
+            "fragile": false,
+            "fingerprint": {
+              "tag": "input",
+              "role": "textbox",
+              "name": "Password",
+              "attrs": {
+                "id": "password",
+                "name": "password",
+                "type": "password",
+                "autocomplete": "current-password"
+              },
+              "ancestors": [
+                "form \"Sign in\"",
+                "main"
+              ]
+            }
+          },
+          "value": "{{PASSWORD}}",
+          "observed": {
+            "url": "http://127.0.0.1:3000/login"
+          }
+        },
+        {
+          "id": "s2.a3",
+          "type": "click",
+          "target": {
+            "locator": {
+              "kind": "role",
+              "role": "button",
+              "name": "Sign in",
+              "exact": true
+            },
+            "alternates": [],
+            "fragile": false,
+            "fingerprint": {
+              "tag": "button",
+              "role": "button",
+              "name": "Sign in",
+              "attrs": {
+                "type": "submit"
+              },
+              "ancestors": [
+                "form \"Sign in\"",
+                "main"
+              ],
+              "text": "Sign in"
+            }
+          },
+          "observed": {
+            "url": "http://127.0.0.1:3000/dashboard",
+            "urlChanged": "http://127.0.0.1:3000/dashboard",
+            "appeared": [
+              "heading \"Welcome\""
+            ],
+            "disappeared": [
+              "heading \"Sign in\""
+            ]
+          },
+          "suggestedAssertions": [
+            {
+              "kind": "url",
+              "expected": "/dashboard"
+            },
+            {
+              "kind": "visible",
+              "expected": "Welcome"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s3",
+      "text": "Verify the heading \"Welcome\" is visible",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s3.a1",
+          "type": "assert",
+          "kind": "visible",
+          "target": {
+            "locator": {
+              "kind": "role",
+              "role": "heading",
+              "name": "Welcome",
+              "exact": true
+            },
+            "alternates": [
+              {
+                "kind": "text",
+                "text": "Welcome",
+                "exact": true
+              }
+            ],
+            "fragile": false,
+            "fingerprint": {
+              "tag": "h1",
+              "role": "heading",
+              "name": "Welcome",
+              "attrs": {},
+              "ancestors": [
+                "main"
+              ],
+              "text": "Welcome"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

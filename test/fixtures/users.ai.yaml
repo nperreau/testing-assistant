@@ -1,0 +1,33 @@
+- generic [active] [ref=f2e1]:
+  - navigation "Main" [ref=f2e2]:
+    - link "Dashboard" [ref=f2e3] [cursor=pointer]:
+      - /url: /dashboard
+    - link "Profile" [ref=f2e4] [cursor=pointer]:
+      - /url: /profile
+    - link "Users" [ref=f2e5] [cursor=pointer]:
+      - /url: /users
+    - button "Sign out" [ref=f2e7]
+  - main [ref=f2e8]:
+    - heading "Users" [level=1] [ref=f2e9]
+    - table "Users" [ref=f2e10]:
+      - rowgroup [ref=f2e11]:
+        - row [ref=f2e12]:
+          - columnheader "Name" [ref=f2e13]
+          - columnheader "Email" [ref=f2e14]
+          - columnheader "Actions" [ref=f2e15]
+      - rowgroup [ref=f2e16]:
+        - row [ref=f2e17]:
+          - cell "Alice" [ref=f2e18]
+          - cell "alice@example.com" [ref=f2e19]
+          - cell [ref=f2e20]:
+            - button "Delete" [ref=f2e22]
+        - row [ref=f2e23]:
+          - cell "Bob" [ref=f2e24]
+          - cell "bob@example.com" [ref=f2e25]
+          - cell [ref=f2e26]:
+            - button "Delete" [ref=f2e28]
+        - row [ref=f2e29]:
+          - cell "Carol" [ref=f2e30]
+          - cell "carol@example.com" [ref=f2e31]
+          - cell [ref=f2e32]:
+            - button "Delete" [ref=f2e34]

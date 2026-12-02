@@ -1,0 +1,126 @@
+import { readFileSync } from "node:fs";
+import { describe as d, expect, test } from "vitest";
+import { ancestors, indexByRef, parseAriaSnapshot, parseHead, renderSnapshot, walk, type Snapshot } from "../src/browser/snapshot.ts";
+import { Redactor } from "../src/redact.ts";
+
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+
+function snap(name: string): Snapshot {
+  const roots = parseAriaSnapshot(fixture(name));
+  return { url: "http://x", title: "t", roots, byRef: indexByRef(roots) };
+}
+
+d("parseHead", () => {
+  test("role, name, attributes", () => {
+    expect(parseHead('heading "Sign in" [level=1] [ref=e3] [box=1,2,3,4]')).toEqual({
+      role: "heading",
+      name: "Sign in",
+      attrs: { level: "1", ref: "e3", box: "1,2,3,4" },
+    });
+  });
+  test("flags and escaped quotes", () => {
+    expect(parseHead('button "Say \\"hi\\"" [disabled] [ref=f2e7]')).toEqual({
+      role: "button",
+      name: 'Say "hi"',
+      attrs: { disabled: "true", ref: "f2e7" },
+    });
+  });
+  test("no name", () => {
+    expect(parseHead("paragraph [ref=e9]")).toEqual({ role: "paragraph", name: undefined, attrs: { ref: "e9" } });
+  });
+});
+
+d("parseAriaSnapshot", () => {
+  test("login page: refs, values, boxes, props", () => {
+    const s = snap("login.ai.yaml");
+    const email = s.byRef.get("e6")!;
+    expect(email).toMatchObject({ role: "textbox", name: "Email", value: "alice@example.com" });
+    expect(email.box).toEqual({ x: 320, y: 119, w: 177, h: 21 });
+    expect(email.attrs).toEqual({});
+    expect(s.byRef.get("e8")!.attrs).toEqual({ active: "true" });
+    expect(s.byRef.get("e12")!.props).toEqual({ "/url": "/forgot" });
+    expect(ancestors(s.byRef.get("e10")!).map((a) => a.role)).toEqual(["paragraph", "form", "main"]);
+  });
+
+  test("users page: frame-prefixed refs and unnamed rows", () => {
+    const s = snap("users.ai.yaml");
+    const bobDelete = s.byRef.get("f2e28")!;
+    expect(bobDelete).toMatchObject({ role: "button", name: "Delete" });
+    const row = ancestors(bobDelete).find((a) => a.role === "row")!;
+    expect(row.name).toBeUndefined();
+    expect(row.children[0]).toMatchObject({ role: "cell", name: "Bob" });
+  });
+
+  test("status with text value", () => {
+    const s = snap("profile.ai.yaml");
+    expect(s.byRef.get("f3e10")).toMatchObject({ role: "status", value: "Profile saved" });
+  });
+});
+
+d("renderSnapshot", () => {
+  test("compact drops boxes, urls, cursor and unnamed generic wrappers", () => {
+    const out = renderSnapshot(snap("users.ai.yaml"), { compact: true, maxTokens: 10_000 });
+    expect(out).not.toContain("box=");
+    expect(out).not.toContain("/url");
+    expect(out).not.toContain("cursor");
+    expect(out.split("\n")[0]).toBe('- navigation "Main" [ref=f2e2]');
+    expect(out).toContain('    - cell "Bob" [ref=f2e24]');
+  });
+
+  test("cuts to budget with a note", () => {
+    const out = renderSnapshot(snap("users.ai.yaml"), { compact: true, maxTokens: 50 });
+    expect(out.length).toBeLessThan(300);
+    expect(out).toMatch(/# … \d+ more lines not shown$/);
+  });
+
+  test("viewport trimming keeps ancestors of visible nodes", () => {
+    const s = snap("login.ai.yaml");
+    const out = renderSnapshot(s, { compact: true, maxTokens: 60, viewport: { width: 1280, height: 150 } });
+    expect(out).toContain("Only elements in the visible part");
+    expect(out).toContain('textbox "Email"');
+    expect(out).not.toContain("Forgot password");
+  });
+});
+
+d("dialogs", () => {
+  const page = (modal: boolean) => {
+    const roots = parseAriaSnapshot(`
+- main [ref=e1]:
+  - button "Behind" [ref=e2]
+- dialog "Cookies"${modal ? " [modal]" : ""} [ref=e3]:
+  - button "Accept" [ref=e4]
+`);
+    return { url: "http://x", title: "t", roots, byRef: indexByRef(roots) };
+  };
+
+  test("a non-modal dialog (cookie banner) does not hide the page", () => {
+    const out = renderSnapshot(page(false), { compact: true, maxTokens: 10_000 });
+    expect(out).toContain('button "Behind"');
+    expect(out).toContain('button "Accept"');
+    expect(out).not.toContain("modal dialog is open");
+  });
+
+  test("a modal dialog shows only the dialog", () => {
+    const out = renderSnapshot(page(true), { compact: true, maxTokens: 10_000 });
+    expect(out).not.toContain('button "Behind"');
+    expect(out).toContain('dialog "Cookies" [modal] [ref=e3]');
+    expect(out).toContain("modal dialog is open");
+  });
+});
+
+d("redaction", () => {
+  test("variable values become placeholders, JSON-escaped too", () => {
+    const r = new Redactor({ PASSWORD: 'hun"ter2', EMAIL: "alice@example.com" });
+    expect(r.redact("typed alice@example.com / hun\"ter2")).toBe("typed {{EMAIL}} / {{PASSWORD}}");
+    expect(r.redactDeep({ v: 'hun"ter2' })).toEqual({ v: "{{PASSWORD}}" });
+  });
+
+  test("snapshot values are redacted", () => {
+    const s = snap("login.ai.yaml");
+    const r = new Redactor({ PASSWORD: "hunter2" });
+    for (const n of walk(s.roots)) if (n.value) n.value = r.redact(n.value);
+    const out = renderSnapshot(s, { compact: true, maxTokens: 10_000 });
+    expect(out).not.toContain("hunter2");
+    expect(out).toContain('textbox "Password" [active] [ref=e8]: {{PASSWORD}}');
+  });
+});

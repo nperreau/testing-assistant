@@ -1,0 +1,164 @@
+/**
+ * Loads a YAML test file, resolves variable values from the environment / .env,
+ * and checks everything that can be checked before a browser starts.
+ */
+import { readFileSync, existsSync } from "node:fs";
+import { dirname, resolve, isAbsolute } from "node:path";
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
+
+const VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+
+export const OnStepFailure = z.enum(["stop", "continue"]);
+export type OnStepFailure = z.infer<typeof OnStepFailure>;
+
+export const SetupRequestSchema = z.object({
+  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("POST"),
+  /** Relative to baseURL; may contain {{VAR}}. */
+  url: z.string().min(1),
+  /** JSON body; strings may contain {{VAR}}. */
+  body: z.unknown().optional(),
+  /** Form fields (application/x-www-form-urlencoded); values may contain {{VAR}}. */
+  form: z.record(z.string(), z.string()).optional(),
+});
+export type SetupRequest = z.infer<typeof SetupRequestSchema>;
+
+export const TestFileSchema = z.object({
+  name: z.string().min(1),
+  baseURL: z.url(),
+  variables: z
+    .record(
+      z.string().regex(VAR_NAME, "variable names: letters, digits, underscore"),
+      z.object({
+        from: z.literal("env").default("env"),
+        /** Environment variable to read; defaults to the variable's own name. */
+        env: z.string().optional(),
+        secret: z.boolean().default(false),
+      }),
+    )
+    .default({}),
+  settings: z.object({ onStepFailure: OnStepFailure.default("stop") }).prefault({}),
+  saveState: z.string().optional(),
+  useState: z.string().optional(),
+  /** HTTP requests run before exploring and again before the replay, e.g. to reset test data. */
+  setup: z.array(SetupRequestSchema).default([]),
+  steps: z.array(z.string().min(1)).min(1),
+});
+
+export type TestFile = z.infer<typeof TestFileSchema>;
+
+export interface LoadedTest {
+  file: TestFile;
+  /** Absolute path of the test file. */
+  path: string;
+  dir: string;
+  steps: { id: string; text: string }[];
+  /** Real variable values. Never sent to the model, never written to disk. */
+  values: Record<string, string>;
+  secrets: Set<string>;
+  useStatePath?: string;
+  saveStatePath?: string;
+}
+
+export interface LoadOptions {
+  baseURL?: string;
+  onStepFailure?: OnStepFailure;
+  /** Absolute paths that replace the file's useState / saveState (used by tests). */
+  useStatePath?: string;
+  saveStatePath?: string;
+}
+
+export class TestFileError extends Error {}
+
+/** Loads `.env` from the given directories (first wins; never overrides real env vars). */
+export function loadEnvFiles(dirs: string[]) {
+  for (const d of dirs) {
+    const p = resolve(d, ".env");
+    if (existsSync(p)) process.loadEnvFile(p);
+  }
+}
+
+export function resolveVariables(
+  variables: TestFile["variables"],
+): { values: Record<string, string>; secrets: Set<string> } {
+  const values: Record<string, string> = {};
+  const secrets = new Set<string>();
+  const missing: string[] = [];
+  for (const [name, spec] of Object.entries(variables)) {
+    const envName = spec.env ?? name;
+    const v = process.env[envName];
+    if (v === undefined || v === "") missing.push(envName);
+    else values[name] = v;
+    if (spec.secret) secrets.add(name);
+  }
+  if (missing.length) {
+    throw new TestFileError(`Missing environment variables: ${missing.join(", ")} (set them or add them to a .env file)`);
+  }
+  return { values, secrets };
+}
+
+export function placeholdersIn(text: string): string[] {
+  return [...text.matchAll(PLACEHOLDER)].map((m) => m[1]!);
+}
+
+/** Replaces `{{VAR}}` with real values. Unknown variables throw. */
+export function substitute(text: string, values: Record<string, string>): string {
+  return text.replace(PLACEHOLDER, (_, name: string) => {
+    const v = values[name];
+    if (v === undefined) throw new Error(`unknown variable {{${name}}}`);
+    return v;
+  });
+}
+
+/** `substitute` applied to every string inside a JSON-like value. */
+export function substituteDeep<T>(value: T, values: Record<string, string>): T {
+  if (typeof value === "string") return substitute(value, values) as T;
+  if (Array.isArray(value)) return value.map((v) => substituteDeep(v, values)) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, substituteDeep(v, values)])) as T;
+  }
+  return value;
+}
+
+export function loadTest(path: string, opts: LoadOptions = {}): LoadedTest {
+  const abs = resolve(path);
+  if (!existsSync(abs)) throw new TestFileError(`Test file not found: ${abs}`);
+  const dir = dirname(abs);
+
+  let raw: unknown;
+  try {
+    raw = parseYaml(readFileSync(abs, "utf8"));
+  } catch (e) {
+    throw new TestFileError(`${abs}: invalid YAML: ${(e as Error).message}`);
+  }
+  const parsed = TestFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new TestFileError(`${abs}: invalid test file:\n${z.prettifyError(parsed.error)}`);
+  }
+  const file = parsed.data;
+  if (opts.baseURL) file.baseURL = opts.baseURL;
+  if (opts.onStepFailure) file.settings.onStepFailure = opts.onStepFailure;
+
+  const steps = file.steps.map((text, i) => ({ id: `s${i + 1}`, text }));
+  for (const s of steps) {
+    for (const name of placeholdersIn(s.text)) {
+      if (!(name in file.variables)) {
+        throw new TestFileError(`${abs}: step ${s.id} uses {{${name}}}, which is not declared under variables`);
+      }
+    }
+  }
+
+  loadEnvFiles([dir, process.cwd()]);
+  const { values, secrets } = resolveVariables(file.variables);
+
+  const rel = (p?: string) => (p === undefined ? undefined : isAbsolute(p) ? p : resolve(dir, p));
+  const useStatePath = file.useState === undefined ? undefined : (opts.useStatePath ?? rel(file.useState));
+  if (useStatePath && !existsSync(useStatePath)) {
+    throw new TestFileError(
+      `Saved state not found: ${useStatePath}. Run the test that has "saveState: ${file.useState}" first.`,
+    );
+  }
+
+  return { file, path: abs, dir, steps, values, secrets, useStatePath, saveStatePath: file.saveState === undefined ? undefined : (opts.saveStatePath ?? rel(file.saveState)) };
+}

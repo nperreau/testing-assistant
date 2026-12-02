@@ -1,0 +1,17 @@
+{
+  "steps": {
+    "s1": [
+      { "action": "goto", "url": "/profile" },
+      { "action": "done" }
+    ],
+    "s2": [
+      { "action": "fill", "target": { "role": "textbox", "name": "Display name" }, "value": "Alice Smith" },
+      { "action": "click", "target": { "role": "button", "name": "Save" } },
+      { "action": "done" }
+    ],
+    "s3": [
+      { "action": "assert", "kind": "visible", "expected": "Profile saved" },
+      { "action": "done" }
+    ]
+  }
+}

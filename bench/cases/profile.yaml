@@ -1,0 +1,7 @@
+name: Edit profile
+baseURL: http://127.0.0.1:3000
+useState: ../../.auth/alice.json
+steps:
+  - Go to /profile
+  - Change the display name to "Alice Smith" and save
+  - Verify the text "Profile saved" is visible

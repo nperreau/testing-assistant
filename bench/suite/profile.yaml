@@ -1,0 +1,22 @@
+name: Edit profile
+baseURL: http://127.0.0.1:3000
+variables:
+  EMAIL:    { from: env }
+  PASSWORD: { from: env, secret: true }
+setup:
+  - { method: POST, url: /login, form: { email: "{{EMAIL}}", password: "{{PASSWORD}}" } }
+  - { method: POST, url: /__reset }
+steps:
+  - Go to /profile
+  - Change the display name to "Alice Smith" and save
+  - Verify the text "Profile saved" is visible
+
+bench:
+  difficulty: 1
+  tags: [form, logged-in]
+  golden:
+    s1: [{ type: goto, url: /profile }]
+    s2:
+      - { type: fill, target: display-name-input, value: Alice Smith }
+      - { type: click, target: save-button }
+    s3: [{ type: assert, kinds: [visible, text], target: profile-saved, expected: Profile saved }]

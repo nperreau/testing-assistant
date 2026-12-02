@@ -1,0 +1,9 @@
+name: Delete a user
+baseURL: http://127.0.0.1:3000
+useState: ../../.auth/alice.json
+setup:
+  - { method: POST, url: /__reset }   # restore Bob before exploring and before the replay
+steps:
+  - Go to /users
+  - Delete Bob
+  - Verify the status message says "Deleted Bob"

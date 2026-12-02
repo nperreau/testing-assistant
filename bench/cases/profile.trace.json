@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "name": "Edit profile",
+  "status": "complete",
+  "baseURL": "http://127.0.0.1:3000",
+  "variables": {},
+  "preconditions": {
+    "useState": "../../.auth/alice.json",
+    "setup": []
+  },
+  "saveState": null,
+  "replay": {
+    "passed": true
+  },
+  "meta": {
+    "createdAt": "2026-12-02T15:03:36.192Z",
+    "model": "scripted:bench/cases/profile.decisions.json",
+    "promptVariant": "v1",
+    "tool": "0.1.0",
+    "playwright": "1.65.2",
+    "browser": "chrome 157.0.8103.81"
+  },
+  "steps": [
+    {
+      "id": "s1",
+      "text": "Go to /profile",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s1.a1",
+          "type": "goto",
+          "url": "/profile",
+          "observed": {
+            "url": "http://127.0.0.1:3000/profile",
+            "urlChanged": "http://127.0.0.1:3000/profile",
+            "appeared": [
+              "heading \"Profile\""
+            ]
+          },
+          "suggestedAssertions": [
+            {
+              "kind": "url",
+              "expected": "/profile"
+            },
+            {
+              "kind": "visible",
+              "expected": "Profile"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s2",
+      "text": "Change the display name to \"Alice Smith\" and save",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s2.a1",
+          "type": "fill",
+          "target": {
+            "locator": {
+              "kind": "role",
+              "role": "textbox",
+              "name": "Display name",
+              "exact": true
+            },
+            "alternates": [
+              {
+                "kind": "label",
+                "text": "Display name",
+                "exact": true
+              }
+            ],
+            "fragile": false,
+            "fingerprint": {
+              "tag": "input",
+              "role": "textbox",
+              "name": "Display name",
+              "attrs": {
+                "id": "display-name",
+                "name": "displayName"
+              },
+              "ancestors": [
+                "form \"Profile\"",
+                "main"
+              ]
+            }
+          },
+          "value": "Alice Smith",
+          "observed": {
+            "url": "http://127.0.0.1:3000/profile"
+          }
+        },
+        {
+          "id": "s2.a2",
+          "type": "click",
+          "target": {
+            "locator": {
+              "kind": "role",
+              "role": "button",
+              "name": "Save",
+              "exact": true
+            },
+            "alternates": [
+              {
+                "kind": "text",
+                "text": "Save",
+                "exact": true
+              }
+            ],
+            "fragile": false,
+            "fingerprint": {
+              "tag": "button",
+              "role": "button",
+              "name": "Save",
+              "attrs": {
+                "type": "submit"
+              },
+              "ancestors": [
+                "form \"Profile\"",
+                "main"
+              ],
+              "text": "Save"
+            }
+          },
+          "observed": {
+            "url": "http://127.0.0.1:3000/profile?saved=1",
+            "urlChanged": "http://127.0.0.1:3000/profile?saved=1",
+            "appeared": [
+              "status \"Profile saved\""
+            ]
+          },
+          "suggestedAssertions": [
+            {
+              "kind": "url",
+              "expected": "/profile?saved=1"
+            },
+            {
+              "kind": "visible",
+              "expected": "Profile saved"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s3",
+      "text": "Verify the text \"Profile saved\" is visible",
+      "status": "passed",
+      "actions": [
+        {
+          "id": "s3.a1",
+          "type": "assert",
+          "kind": "visible",
+          "target": {
+            "locator": {
+              "kind": "text",
+              "text": "Profile saved"
+            },
+            "alternates": [],
+            "fragile": false
+          },
+          "expected": "Profile saved"
+        }
+      ]
+    }
+  ]
+}
