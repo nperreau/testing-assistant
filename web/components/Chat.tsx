@@ -144,6 +144,11 @@ export function Chat(props: Props) {
     setStarting(true);
     const meta = await props.onRun(fromKey(choice), { headed, reasoning, stepByStep });
     setStarting(false);
+    // A server started before step by step existed ignores the option (the page can be newer than
+    // the server with --dev): say so instead of running straight through.
+    if (meta && stepByStep && !meta.stepByStep) {
+      props.onError(new Error("This server doesn't know step by step yet and runs straight through: restart the UI server (npm run ui)."));
+    }
     if (meta) {
       setRuns((rs) => [meta, ...rs]);
       setRunId(meta.runId);
