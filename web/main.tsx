@@ -174,6 +174,7 @@ function App() {
             activeRun={state.activeRun}
             onRefreshModels={refreshModels}
             onOpenSettings={() => setSettingsOpen(true)}
+            onSettingsChanged={(s) => setState((st) => (st ? { ...st, settings: s } : st))}
             onRun={run}
             onRunClosed={onRunClosed}
             onError={fail}

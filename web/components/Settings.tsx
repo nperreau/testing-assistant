@@ -86,7 +86,7 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
                   {p.enabled && (
                     <div className="provider-body">
                       <label className="field">
-                        <span>Endpoint</span>
+                        <span>{p.kind === "ollama" ? "Endpoint" : "API link (any form: localhost:1234, …/v1, …/v1/chat/completions)"}</span>
                         <input value={p.endpoint} onChange={(e) => setProvider(p.id, { endpoint: e.target.value })} />
                       </label>
                       {p.kind === "ollama" ? (

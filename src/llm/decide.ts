@@ -116,7 +116,10 @@ export class LlmDecisionModel implements DecisionModel {
         reply = await this.backend.chat(messages, responseFormat(this.strategy, schema));
       } catch (e) {
         const next = STEP_DOWN[this.strategy];
-        if (this.auto && e instanceof HttpError && (e.status === 400 || e.status === 422) && next) {
+        // Step down only when the server objects to the JSON format option, not to e.g. a prompt
+        // that is too long for its context (LM Studio answers that with a 400 too).
+        const aboutFormat = e instanceof HttpError && /response_format|json_schema|json schema|schema|grammar|structured|format/i.test(e.body);
+        if (this.auto && e instanceof HttpError && (e.status === 400 || e.status === 422) && aboutFormat && next) {
           this.opts.onWarning?.(`the server rejected ${this.strategy} (${e.message.slice(0, 120)}); switching to ${next}`);
           this.strategy = next;
           continue; // same attempt, weaker strategy

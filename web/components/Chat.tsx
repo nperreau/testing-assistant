@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type DecisionLogEntry, type ModelChoice, type ProviderModels, type PublicSettings, type RunMeta, type Trace, type UiEvent } from "../api.ts";
 import { describeAction, locatorCode, timeAgo } from "../describe.ts";
 import { Modal } from "./Modal.tsx";
+import { ConnectDialog } from "./Connect.tsx";
 
 type TraceAction = Trace["steps"][number]["actions"][number];
 type ActionEvent = Extract<UiEvent, { type: "action" }>;
@@ -14,12 +15,15 @@ interface Props {
   activeRun: RunMeta | null;
   onRefreshModels(): void;
   onOpenSettings(): void;
+  onSettingsChanged(s: PublicSettings): void;
   onRun(choice: ModelChoice, headed: boolean): Promise<RunMeta | null>;
   onRunClosed(): void;
   onError(e: unknown): void;
 }
 
 const keyOf = (c: ModelChoice) => `${c.providerId}::${c.model}`;
+const ADD_LINK = "__add_link__";
+const CHOICE_KEY = "testing-assistant.model";
 const fromKey = (k: string): ModelChoice => {
   const i = k.indexOf("::");
   return { providerId: k.slice(0, i), model: k.slice(i + 2) };
@@ -31,11 +35,19 @@ export function Chat(props: Props) {
   const [runId, setRunId] = useState<string | null>(null);
   const [events, setEvents] = useState<UiEvent[]>([]);
   const [live, setLive] = useState(false);
-  const [choice, setChoice] = useState<string>(settings.lastModel ? keyOf(settings.lastModel) : "");
+  // The picked model stays picked across tests and reloads (falls back to the last model run).
+  const [choice, setChoiceState] = useState<string>(
+    () => localStorage.getItem(CHOICE_KEY) ?? (settings.lastModel ? keyOf(settings.lastModel) : ""),
+  );
+  const setChoice = (k: string) => {
+    setChoiceState(k);
+    if (k) localStorage.setItem(CHOICE_KEY, k);
+  };
   const [headed, setHeaded] = useState(settings.headed);
   const [starting, setStarting] = useState(false);
   const [image, setImage] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<{ n: number; entry?: DecisionLogEntry; error?: string } | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -98,8 +110,17 @@ export function Chat(props: Props) {
     }
     return out;
   }, [models, settings.providers]);
+  // A model chosen through "Add an API link" waits until the refreshed list contains it.
+  const pinned = useRef<string | null>(null);
   useEffect(() => {
     const all = options.flatMap((g) => g.items.map((i) => i.key));
+    if (pinned.current) {
+      if (all.includes(pinned.current)) {
+        setChoice(pinned.current);
+        pinned.current = null;
+      }
+      return;
+    }
     if (all.length && !all.includes(choice)) setChoice(all[0]!);
   }, [options, choice]);
 
@@ -177,7 +198,7 @@ export function Chat(props: Props) {
           <select
             className="model-select"
             value={choice}
-            onChange={(e) => setChoice(e.target.value)}
+            onChange={(e) => (e.target.value === ADD_LINK ? setConnecting(true) : setChoice(e.target.value))}
             disabled={models === null}
             aria-label="Model"
           >
@@ -194,6 +215,7 @@ export function Chat(props: Props) {
                 </optgroup>
               ) : null,
             )}
+            {models !== null && <option value={ADD_LINK}>+ Add an API link (LM Studio…)</option>}
           </select>
           <button className="icon" title="Look for models again" onClick={props.onRefreshModels}>
             ⟳
@@ -231,6 +253,18 @@ export function Chat(props: Props) {
         )}
       </footer>
 
+      {connecting && (
+        <ConnectDialog
+          onClose={() => setConnecting(false)}
+          onConnected={(r) => {
+            setConnecting(false);
+            props.onSettingsChanged(r.settings);
+            pinned.current = keyOf({ providerId: r.providerId, model: r.model });
+            setChoice(pinned.current);
+            props.onRefreshModels();
+          }}
+        />
+      )}
       {image && (
         <Modal title="Screenshot" onClose={() => setImage(null)} wide>
           <img className="shot-full" src={image} alt="The page after this action" />

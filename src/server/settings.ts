@@ -9,6 +9,7 @@ import { createModel, ConfigSchema, type ModelSelection } from "../config.ts";
 import { JsonStrategy } from "../llm/decide.ts";
 import { ScriptedModel } from "../llm/backends/scripted.ts";
 import type { DecisionModel } from "../llm/types.ts";
+import { normalizeOpenAiEndpoint } from "../llm/endpoint.ts";
 import { readEnvFile, writeEnvValue } from "./envfile.ts";
 
 export const ProviderSchema = z.object({
@@ -89,6 +90,8 @@ export class SettingsStore {
    */
   save(next: unknown, apiKeys: Record<string, string> = {}): PublicSettings {
     const s = SettingsSchema.parse(next);
+    // Pasted links (".../v1/chat/completions", "localhost:1234") become proper base URLs.
+    for (const p of s.providers) if (p.kind === "openai-compatible") p.endpoint = normalizeOpenAiEndpoint(p.endpoint).endpoint;
     const ids = new Set<string>();
     for (const p of s.providers) {
       if (ids.has(p.id)) throw new Error(`two providers have the id "${p.id}"`);
@@ -141,14 +144,118 @@ export async function listModels(p: Provider, timeoutMs = 4000, apiKey?: string)
     if (key) headers.authorization = `Bearer ${key}`;
     const res = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(timeoutMs) });
     if (res.status === 401 || res.status === 403) throw new Error(key ? "the API key was refused" : "needs an API key");
+    if (res.status === 404) throw new Error(`no API at ${base}/models (is this the server's API address?)`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as { data?: { id: string }[] };
-    return { providerId: p.id, ok: true, models: (data.data ?? []).map((m) => ({ id: m.id })).sort((a, b) => a.id.localeCompare(b.id)) };
+    let models = (data.data ?? []).map((m) => ({ id: m.id, detail: undefined as string | undefined }));
+
+    // LM Studio also has its own REST API saying which models are loaded and which are embeddings.
+    const info = await lmStudioModels(base, headers);
+    if (info) {
+      models = models
+        .filter((m) => info.get(m.id)?.type !== "embeddings")
+        .map((m) => ({ id: m.id, detail: info.get(m.id)?.state === "loaded" ? "loaded" : undefined }));
+    } else {
+      models = models.filter((m) => !/(^|[-_/])embed/i.test(m.id));
+    }
+    models.sort((a, b) => Number(!!b.detail) - Number(!!a.detail) || a.id.localeCompare(b.id));
+    return { providerId: p.id, ok: true, models };
   } catch (e) {
-    const err = e as Error & { cause?: { code?: string } };
-    const msg = err.name === "TimeoutError" ? "no answer (timeout)" : err.cause?.code === "ECONNREFUSED" ? "not running" : err.message;
-    return { providerId: p.id, ok: false, models: [], error: msg };
+    return { providerId: p.id, ok: false, models: [], error: networkError(e) };
   }
+}
+
+/** "fetch failed" says nothing; name the actual cause. */
+function networkError(e: unknown): string {
+  const err = e as Error & { cause?: { code?: string; message?: string } };
+  if (err.name === "TimeoutError") return "no answer (timeout)";
+  switch (err.cause?.code) {
+    case "ECONNREFUSED":
+      return "not running (nothing answers at this address)";
+    case "ENOTFOUND":
+    case "EAI_AGAIN":
+      return "unknown host name";
+    case "ECONNRESET":
+      return "the connection was dropped";
+    case "EHOSTUNREACH":
+    case "ENETUNREACH":
+      return "this machine can't be reached on the network";
+  }
+  return err.cause?.message ? `${err.message} (${err.cause.message})` : err.message;
+}
+
+async function lmStudioModels(base: string, headers: Record<string, string>): Promise<Map<string, { type?: string; state?: string }> | undefined> {
+  try {
+    const res = await fetch(`${new URL(base).origin}/api/v0/models`, { headers, signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as { data?: { id: string; type?: string; state?: string }[] };
+    if (!Array.isArray(data.data)) return undefined;
+    return new Map(data.data.map((m) => [m.id, { type: m.type, state: m.state }]));
+  } catch {
+    return undefined;
+  }
+}
+
+// ---------- connecting a pasted API link ----------
+
+export interface Connected {
+  settings: PublicSettings;
+  providerId: string;
+  models: ProviderModels["models"];
+  /** A model to preselect: the one named in the link, or the only (or only loaded) one. */
+  suggestedModel?: string;
+}
+
+export class ConnectError extends Error {}
+
+/**
+ * Adds (or re-enables) an OpenAI-compatible provider from a pasted link, after checking that it
+ * answers. Typical use: an LM Studio server, local or on another machine.
+ */
+export async function connectLink(store: SettingsStore, link: string, name?: string, apiKey?: string): Promise<Connected> {
+  let norm;
+  try {
+    norm = normalizeOpenAiEndpoint(link);
+  } catch (e) {
+    throw new ConnectError((e as Error).message);
+  }
+  const current = store.get();
+  const existing = current.providers.find((p) => p.kind === "openai-compatible" && p.endpoint === norm.endpoint);
+  const u = new URL(norm.endpoint);
+  const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
+  const lmStudio = u.port === "1234";
+  const fallbackName = `${lmStudio ? "LM Studio" : "API"}${local && lmStudio ? "" : ` (${u.host})`}`;
+
+  let id = existing?.id;
+  if (!id) {
+    const base = `link-${u.host.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`;
+    id = base;
+    for (let i = 2; current.providers.some((p) => p.id === id); i++) id = `${base}-${i}`;
+  }
+  const provider: Provider = existing
+    ? { ...existing, enabled: true, ...(name?.trim() ? { name: name.trim() } : {}) }
+    : { id, name: name?.trim() || fallbackName, kind: "openai-compatible", endpoint: norm.endpoint, enabled: true };
+
+  let check = await listModels(provider, 6000, apiKey);
+  // A link to some other path on the right server: try the usual OpenAI-compatible base too.
+  const usual = `${u.origin}/v1`;
+  if (!check.ok && !existing && norm.endpoint !== usual) {
+    const retry = await listModels({ ...provider, endpoint: usual }, 6000, apiKey);
+    if (retry.ok) {
+      provider.endpoint = usual;
+      check = retry;
+    }
+  }
+  if (!check.ok) throw new ConnectError(`${norm.endpoint}: ${check.error}`);
+  if (check.models.length === 0) throw new ConnectError(`${norm.endpoint} answers, but offers no models (load or download one in LM Studio)`);
+
+  const providers = existing ? current.providers.map((p) => (p.id === id ? provider : p)) : [...current.providers, provider];
+  const settings = store.save({ ...current, providers }, apiKey ? { [id]: apiKey } : {});
+  const loaded = check.models.filter((m) => m.detail === "loaded");
+  const suggestedModel =
+    (norm.model && check.models.some((m) => m.id === norm.model) ? norm.model : undefined) ??
+    (loaded.length === 1 ? loaded[0]!.id : check.models.length === 1 ? check.models[0]!.id : undefined);
+  return { settings, providerId: id, models: check.models, suggestedModel };
 }
 
 // ---------- building a model for a run ----------

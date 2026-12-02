@@ -23,6 +23,8 @@ This opens the Testing Assistant in your browser (`http://127.0.0.1:7357`), with
 3. The assistant posts each step, every action it found (in plain words, with the Playwright locator, its reason, the effect and a screenshot), the attempts that didn't work and why, and finally the list of actions per step. **What the model saw** shows the exact prompt and answer for any decision.
 4. Switch models and run again; every run stays in the run history at the top of the chat.
 
+**A model from an API link** (LM Studio or any OpenAI-compatible server, on this computer or another): in the chat's model list choose **+ Add an API link (LM Studio…)** and paste the address in any form (`localhost:1234`, `http://192.168.1.20:1234/v1`, a full `…/v1/chat/completions` link). It is tidied up, checked, saved as a provider, and its models join the list (loaded ones first; embedding models hidden). In LM Studio, start the server from the Developer tab or with `lms server start`.
+
 **AI provider & settings** (sidebar): turn providers on (Ollama, LM Studio, llama.cpp, vLLM, OpenAI, OpenRouter, or any OpenAI-compatible server), set endpoints, Ollama's context size and API keys, and press **Test** to see which models a server offers. All models of all enabled providers appear in the chat's model list. Settings live in `.explorer/ui.json`, API keys in `.explorer/secrets.env` (never sent back to the browser).
 
 Options: `npm run explorer -- ui --workspace <dir> --port <n> --no-open` (`--fixture` starts the fixture site). The server only listens on `127.0.0.1` and every API call needs a per-session token embedded in the page.

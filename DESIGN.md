@@ -590,5 +590,9 @@ browser (React)  ──HTTP + SSE──►  src/server/  ──function calls─
 
 **Security.** Listens on `127.0.0.1` only. Requests whose `Host` isn't `127.0.0.1:<port>`/`localhost:<port>` are refused (DNS rebinding). Every `/api` call needs a random per-session token that is embedded in the page (header, or `?token=` for SSE and images); other sites can't read the page, so they can't get it. Writes must be `application/json`. Ids are validated against path tricks. Screenshots stay on this computer; note that they show the page as rendered, so a secret typed into a field that doesn't mask it would be visible in them.
 
+**Models from an API link.** `POST /api/providers/connect {url, name?, apiKey?}` takes a pasted link (`localhost:1234`, `…/v1`, `…/v1/chat/completions`, LM Studio's `…/api/v0/…`, or `…/v1/models/<id>` which also preselects that model), normalises it to the OpenAI-compatible base (`src/llm/endpoint.ts`), falls back to `<origin>/v1` if the exact path doesn't answer, checks `/models`, and saves it as a provider (reusing one with the same endpoint). For LM Studio, its `/api/v0/models` adds which models are loaded (listed first) and hides embedding models. Endpoints typed in the settings are normalised the same way. The `auto` JSON strategy now steps down only when the server's 400 is about the format option, not e.g. a prompt longer than LM Studio's loaded context.
+
+First full pass by a local model (2026-12-02): LM Studio `qwen/qwen3.5-9b` passed the Login example end to end (3/3 steps, no retries, replay passed, 40 s), where the 7B Ollama models overshoot step boundaries. Not yet measured on the benchmark.
+
 **Model choice.** Each run names a provider and a model id; the server builds the model with the provider's endpoint, Ollama context size or API key variable, and the shared behaviour settings (JSON strategy, temperature, max tokens, max actions per step, reason). The last choice is remembered.
 

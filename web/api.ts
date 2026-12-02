@@ -41,6 +41,12 @@ export const api = {
   models: () => call<ProviderModels[]>("GET", "models"),
   checkProvider: (provider: Provider, apiKey?: string) => call<ProviderModels>("POST", "providers/check", { provider, apiKey }),
   saveSettings: (settings: Settings, apiKeys: Record<string, string>) => call<PublicSettings>("PUT", "settings", { settings, apiKeys }),
+  connectProvider: (url: string, name?: string, apiKey?: string) =>
+    call<{ settings: PublicSettings; providerId: string; models: { id: string; detail?: string }[]; suggestedModel?: string }>(
+      "POST",
+      "providers/connect",
+      { url, name, apiKey },
+    ),
 
   tests: () => call<TestSummary[]>("GET", "tests"),
   createTest: (name: string, baseURL?: string) => call<{ id: string }>("POST", "tests", { name, baseURL }),

@@ -13,9 +13,10 @@ import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import { build } from "esbuild";
 import { ZodError } from "zod";
+import { EndpointError } from "../llm/endpoint.ts";
 import { TestFileError } from "../testfile.ts";
 import { Busy, type RunManager } from "./runs.ts";
-import { listModels, ProviderSchema, type SettingsStore } from "./settings.ts";
+import { ConnectError, connectLink, listModels, ProviderSchema, type SettingsStore } from "./settings.ts";
 import { NotFound, ValidationError, type Workspace } from "./workspace.ts";
 
 const WEB_DIR = fileURLToPath(new URL("../../web/", import.meta.url));
@@ -152,6 +153,11 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       return json(res, 200, await listModels(ProviderSchema.parse(body.provider), 6000, body.apiKey));
     }
 
+    if (a === "providers" && b === "connect" && method === "POST") {
+      const body = (await readJson(req)) as { url?: string; name?: string; apiKey?: string };
+      return json(res, 200, await connectLink(settings, body.url ?? "", body.name, body.apiKey));
+    }
+
     if (a === "settings" && method === "PUT") {
       const body = (await readJson(req)) as { settings: unknown; apiKeys?: Record<string, string> };
       return json(res, 200, settings.save(body.settings, body.apiKeys ?? {}));
@@ -225,7 +231,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       const status =
         e instanceof HttpError ? e.status
         : e instanceof NotFound ? 404
-        : e instanceof ValidationError || e instanceof ZodError || e instanceof TestFileError ? 400
+        : e instanceof ValidationError || e instanceof ZodError || e instanceof TestFileError || e instanceof ConnectError || e instanceof EndpointError ? 400
         : e instanceof Busy ? 409
         : 500;
       const message = e instanceof ZodError ? e.issues.map((i) => i.message).join("; ") : (e as Error).message;
