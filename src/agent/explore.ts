@@ -15,7 +15,7 @@ import { LocatorError, synthesizeTarget, textTarget } from "../browser/locators.
 import { execute, runSetup, shortError, VerifyError, type ExecContext } from "../browser/perform.ts";
 import { RefError, resolveRef } from "../browser/refs.ts";
 import { diff, DEFAULT_SETTLE, hasEffect, navigationWatcher, observe, settle, type SettleOptions } from "../browser/settle.ts";
-import { describe, isInIframe, renderSnapshot, takeSnapshot, type Snapshot } from "../browser/snapshot.ts";
+import { describe, isInIframe, renderSnapshotWithInfo, takeSnapshot, type Snapshot } from "../browser/snapshot.ts";
 import { DecisionLog } from "../llm/log.ts";
 import { ModelError, type DecisionAttempt, type DecisionModel, type TokenUsage } from "../llm/types.ts";
 import { Redactor } from "../redact.ts";
@@ -222,6 +222,8 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     };
 
     let stopped = false;
+    /** Pages whose snapshot was cut to fit the budget (the user is warned once per page). */
+    const cutPages = new Set<string>();
     for (const step of trace.steps) {
       if (stopped) break;
       emit({ type: "step-started", stepId: step.id, text: step.text });
@@ -245,6 +247,26 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         }
 
         const snap = await takeSnapshot(page, redactor);
+        const maxSnapshotTokens = opts.maxSnapshotTokens ?? 6000;
+        const rendered = renderSnapshotWithInfo(snap, {
+          compact: opts.compactSnapshot ?? true,
+          maxTokens: maxSnapshotTokens,
+          viewport: page.viewportSize(),
+        });
+        const { totalLines, offscreenLines, cutLines } = rendered.info;
+        if (cutLines > 0 && !cutPages.has(snap.url)) {
+          // Once per page: the same page is usually cut again on every turn.
+          cutPages.add(snap.url);
+          const shown = totalLines - offscreenLines - cutLines;
+          emit({
+            type: "warning",
+            message:
+              `Page too big for the model: it saw only ${shown} of the ${totalLines} lines of ${snap.url} ` +
+              `(budget ${maxSnapshotTokens} tokens${offscreenLines ? `; already limited to the visible part of the page` : ""}). ` +
+              `It can't see or use the ${cutLines} lines cut at the end. ` +
+              `Raise maxSnapshotTokens in explorer.config.yaml if the step needs them (the model's context must have room for it).`,
+          });
+        }
         const input: PromptState = {
           url: snap.url,
           title: snap.title,
@@ -254,11 +276,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           variables: Object.keys(test.values),
           done: [...done],
           lastError,
-          snapshot: renderSnapshot(snap, {
-            compact: opts.compactSnapshot ?? true,
-            maxTokens: opts.maxSnapshotTokens ?? 6000,
-            viewport: page.viewportSize(),
-          }),
+          snapshot: rendered.text,
         };
         const messages = buildMessages({ system, requireReason: opts.requireReason, ...input });
 

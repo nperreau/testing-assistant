@@ -32,7 +32,7 @@ beforeAll(async () => {
 });
 afterAll(async () => site?.close());
 
-async function run(testFile: string, decisions: string, load: LoadOptions = {}) {
+async function run(testFile: string, decisions: string, load: LoadOptions = {}, extra: { maxSnapshotTokens?: number } = {}) {
   const t = loadTest(testFile, { baseURL: site.url, ...load });
   const events: ExploreEvent[] = [];
   const result = await explore({
@@ -41,6 +41,7 @@ async function run(testFile: string, decisions: string, load: LoadOptions = {}) 
     channel,
     runsDir: join(tmp, "runs"),
     onEvent: (e) => events.push(e),
+    ...extra,
   });
   TraceSchema.parse(result.trace);
   return { ...result, events };
@@ -218,6 +219,24 @@ steps:
     expect(r.trace.steps[1]!.status).toBe("passed");
     expect(r.trace.steps[1]!.actions).toHaveLength(1);
     expect(r.trace.status).toBe("complete");
+  });
+});
+
+describe("snapshot budget", () => {
+  test("the user is warned, once per page, when the snapshot is cut to fit the budget", async () => {
+    const r = await run(join(CASES, "login.yaml"), join(CASES, "login.decisions.json"), {}, { maxSnapshotTokens: 40 });
+    const cuts = r.events
+      .filter((e) => e.type === "warning" && e.message.startsWith("Page too big for the model"))
+      .map((e) => (e as { message: string }).message);
+    expect(cuts.length).toBeGreaterThan(0);
+    expect(cuts[0]).toMatch(/saw only \d+ of the \d+ lines of http:\/\/.+ \(budget 40 tokens.*It can't see or use the \d+ lines cut at the end\. Raise maxSnapshotTokens/);
+    const pages = cuts.map((m) => /lines of (\S+) /.exec(m)![1]);
+    expect(new Set(pages).size).toBe(pages.length);
+  });
+
+  test("no warning when the page fits", async () => {
+    const r = await run(join(CASES, "login.yaml"), join(CASES, "login.decisions.json"));
+    expect(r.events.some((e) => e.type === "warning" && e.message.startsWith("Page too big"))).toBe(false);
   });
 });
 

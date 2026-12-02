@@ -247,13 +247,34 @@ function renderLines(nodes: SnapNode[], opts: RenderOptions, depth: number, keep
   return lines;
 }
 
+/**
+ * Nodes without a box (text runs) are where their nearest boxed ancestor is. Treating them as
+ * always visible would keep every off-screen paragraph that contains text, i.e. most of a long page.
+ */
 function inViewport(n: SnapNode, vp: { width: number; height: number }): boolean {
-  if (!n.box) return true;
-  return n.box.y < vp.height && n.box.y + n.box.h > 0 && n.box.x < vp.width && n.box.x + n.box.w > 0;
+  let b: SnapNode | undefined = n;
+  while (b && !b.box) b = b.parent;
+  if (!b?.box) return true;
+  const box = b.box;
+  return box.y < vp.height && box.y + box.h > 0 && box.x < vp.width && box.x + box.w > 0;
+}
+
+/** How much of the page the model did not get. */
+export interface RenderInfo {
+  /** Lines of the page (or of the open modal) before any trimming. */
+  totalLines: number;
+  /** Lines left out because they are outside the visible part of the page. */
+  offscreenLines: number;
+  /** Lines cut at the end to fit the budget: the model can't see or use them at all. */
+  cutLines: number;
 }
 
 /** Text of the snapshot as the model sees it: no boxes, redacted already, trimmed to budget. */
 export function renderSnapshot(snap: Snapshot, opts: RenderOptions): string {
+  return renderSnapshotWithInfo(snap, opts).text;
+}
+
+export function renderSnapshotWithInfo(snap: Snapshot, opts: RenderOptions): { text: string; info: RenderInfo } {
   const maxChars = opts.maxTokens * 4;
   const notes: string[] = [];
 
@@ -266,6 +287,7 @@ export function renderSnapshot(snap: Snapshot, opts: RenderOptions): string {
   }
 
   let lines = renderLines(roots, opts, 0, () => true);
+  const info: RenderInfo = { totalLines: lines.length, offscreenLines: 0, cutLines: 0 };
 
   // 2. Over budget: keep only what is inside the viewport (plus ancestors of kept nodes).
   if (lines.join("\n").length > maxChars && opts.viewport) {
@@ -279,7 +301,8 @@ export function renderSnapshot(snap: Snapshot, opts: RenderOptions): string {
     }
     const reduced = renderLines(roots, opts, 0, (n) => keepSet.has(n));
     if (reduced.length < lines.length) {
-      notes.push(`# Only elements in the visible part of the page are shown (${lines.length - reduced.length} lines hidden).`);
+      info.offscreenLines = lines.length - reduced.length;
+      notes.push(`# Only elements in the visible part of the page are shown (${info.offscreenLines} lines hidden).`);
       lines = reduced;
     }
   }
@@ -294,7 +317,8 @@ export function renderSnapshot(snap: Snapshot, opts: RenderOptions): string {
       used += l.length + 1;
       kept++;
     }
-    out = lines.slice(0, kept).join("\n") + `\n# … ${lines.length - kept} more lines not shown`;
+    info.cutLines = lines.length - kept;
+    out = lines.slice(0, kept).join("\n") + `\n# … ${info.cutLines} more lines not shown`;
   }
-  return [...notes, out].join("\n");
+  return { text: [...notes, out].join("\n"), info };
 }

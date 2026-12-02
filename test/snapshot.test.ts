@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe as d, expect, test } from "vitest";
-import { ancestors, indexByRef, parseAriaSnapshot, parseHead, renderSnapshot, walk, type Snapshot } from "../src/browser/snapshot.ts";
+import { ancestors, indexByRef, parseAriaSnapshot, parseHead, renderSnapshot, renderSnapshotWithInfo, walk, type Snapshot } from "../src/browser/snapshot.ts";
 import { Redactor } from "../src/redact.ts";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -79,6 +79,30 @@ d("renderSnapshot", () => {
     expect(out).toContain("Only elements in the visible part");
     expect(out).toContain('textbox "Email"');
     expect(out).not.toContain("Forgot password");
+  });
+
+  test("text runs (no box) of an off-screen paragraph don't keep it", () => {
+    const roots = parseAriaSnapshot(`
+- main [ref=e1] [box=0,0,1280,3000]:
+  - paragraph [ref=e2] [box=0,10,1280,20]:
+    - text: On screen
+  - paragraph [ref=e3] [box=0,2000,1280,20]:
+    - text: Far below
+    - link "More" [ref=e4] [box=0,2000,40,20]
+`);
+    const s = { url: "http://x", title: "t", roots, byRef: indexByRef(roots) };
+    const out = renderSnapshot(s, { compact: true, maxTokens: 20, viewport: { width: 1280, height: 720 } });
+    expect(out).toContain("On screen");
+    expect(out).not.toContain("Far below");
+  });
+
+  test("reports what the model did not get", () => {
+    const all = renderSnapshotWithInfo(snap("users.ai.yaml"), { compact: true, maxTokens: 10_000 });
+    expect(all.info).toEqual({ totalLines: all.text.split("\n").length, offscreenLines: 0, cutLines: 0 });
+    const cut = renderSnapshotWithInfo(snap("users.ai.yaml"), { compact: true, maxTokens: 50 });
+    expect(cut.info.totalLines).toBe(all.info.totalLines);
+    expect(cut.info.cutLines).toBeGreaterThan(0);
+    expect(cut.text).toContain(`# … ${cut.info.cutLines} more lines not shown`);
   });
 });
 
