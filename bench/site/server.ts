@@ -234,7 +234,8 @@ export function startSite(port = 0): Promise<RunningSite> {
   const server = createServer((req, res) => {
     handle(req, res, state).catch((err) => send(res, 500, `<pre>${esc(String(err))}</pre>`));
   });
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
     server.listen(port, "127.0.0.1", () => {
       const { port: actual } = server.address() as AddressInfo;
       resolve({

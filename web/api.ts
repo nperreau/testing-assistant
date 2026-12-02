@@ -1,0 +1,75 @@
+/**
+ * Talking to the local server. Every call carries the session token from the page.
+ */
+import type { UiEvent } from "../src/server/runs.ts";
+import type { ModelChoice, ProviderModels, PublicSettings, Settings } from "../src/server/settings.ts";
+import type { RunMeta, SaveTest, TestDto, TestSummary } from "../src/server/workspace.ts";
+import type { Trace } from "../src/trace/trace.schema.ts";
+import type { DecisionLogEntry } from "../src/llm/log.ts";
+
+export type { UiEvent, ModelChoice, ProviderModels, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
+export type Provider = PublicSettings["providers"][number];
+
+const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="ui-token"]')?.content ?? "";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`/api/${path}`, {
+    method,
+    headers: { "x-ui-token": TOKEN, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : undefined;
+  if (!res.ok) throw new ApiError(res.status, (data as { error?: string })?.error ?? `HTTP ${res.status}`);
+  return data as T;
+}
+
+const t = (s: string) => encodeURIComponent(s);
+
+export const api = {
+  state: () =>
+    call<{ workspace: string; tests: TestSummary[]; settings: PublicSettings; activeRun: RunMeta | null }>("GET", "state"),
+  models: () => call<ProviderModels[]>("GET", "models"),
+  checkProvider: (provider: Provider, apiKey?: string) => call<ProviderModels>("POST", "providers/check", { provider, apiKey }),
+  saveSettings: (settings: Settings, apiKeys: Record<string, string>) => call<PublicSettings>("PUT", "settings", { settings, apiKeys }),
+
+  tests: () => call<TestSummary[]>("GET", "tests"),
+  createTest: (name: string, baseURL?: string) => call<{ id: string }>("POST", "tests", { name, baseURL }),
+  test: (id: string) => call<TestDto>("GET", `tests/${t(id)}`),
+  saveTest: (id: string, body: SaveTest) => call<TestDto>("PUT", `tests/${t(id)}`, body),
+  deleteTest: (id: string) => call<{ ok: true }>("DELETE", `tests/${t(id)}`),
+
+  runs: (testId: string) => call<RunMeta[]>("GET", `tests/${t(testId)}/runs`),
+  startRun: (testId: string, choice: ModelChoice, headed: boolean) =>
+    call<RunMeta>("POST", `tests/${t(testId)}/runs`, { ...choice, headed }),
+  stopRun: (testId: string, runId: string) => call<{ stopped: boolean }>("POST", `tests/${t(testId)}/runs/${t(runId)}/stop`),
+  trace: (testId: string, runId: string) => call<Trace>("GET", `tests/${t(testId)}/runs/${t(runId)}/trace`),
+  decision: (testId: string, runId: string, n: number) =>
+    call<DecisionLogEntry>("GET", `tests/${t(testId)}/runs/${t(runId)}/decisions/${n}`),
+
+  shotUrl: (testId: string, runId: string, file: string) =>
+    `/api/tests/${t(testId)}/runs/${t(runId)}/shots/${t(file)}?token=${TOKEN}`,
+
+  /** Streams a run's events (past ones first). Returns a function that stops listening. */
+  events(testId: string, runId: string, onEvent: (e: UiEvent) => void, onEnd: () => void): () => void {
+    const es = new EventSource(`/api/tests/${t(testId)}/runs/${t(runId)}/events?token=${TOKEN}`);
+    es.onmessage = (m) => onEvent(JSON.parse(m.data) as UiEvent);
+    es.addEventListener("end", () => {
+      es.close();
+      onEnd();
+    });
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) onEnd();
+    };
+    return () => es.close();
+  },
+};

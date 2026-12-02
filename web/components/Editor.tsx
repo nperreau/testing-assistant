@@ -1,0 +1,266 @@
+import { useEffect, useLayoutEffect, useRef } from "react";
+import type { SaveTest, TestDto } from "../api.ts";
+
+export interface DraftVariable {
+  name: string;
+  secret: boolean;
+  /** Stored value (non-secret) as loaded. */
+  stored?: string;
+  hasValue: boolean;
+  /** undefined = unchanged. */
+  edit?: string;
+}
+
+export interface Draft {
+  name: string;
+  baseURL: string;
+  steps: string[];
+  variables: DraftVariable[];
+  onStepFailure: "stop" | "continue";
+}
+
+export function draftFromTest(t: TestDto): Draft {
+  return {
+    name: t.name,
+    baseURL: t.baseURL,
+    steps: t.steps.length ? t.steps : [""],
+    variables: t.variables.map((v) => ({ name: v.name, secret: v.secret, stored: v.value, hasValue: v.hasValue })),
+    onStepFailure: t.onStepFailure,
+  };
+}
+
+export function draftToSave(d: Draft): SaveTest {
+  return {
+    name: d.name,
+    baseURL: d.baseURL,
+    steps: d.steps,
+    variables: d.variables.map((v) => ({ name: v.name, secret: v.secret, value: v.edit })),
+    onStepFailure: d.onStepFailure,
+  };
+}
+
+const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+
+function AutoGrow(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const fit = () => {
+    const el = ref.current;
+    if (!el || CSS.supports("field-sizing", "content")) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  };
+  useEffect(fit, [props.value]);
+  // The width can change after the first render (layout, window size): measure again.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let lastWidth = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth !== lastWidth) {
+        lastWidth = el.clientWidth;
+        fit();
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return <textarea ref={ref} rows={1} {...props} />;
+}
+
+interface Props {
+  draft: Draft;
+  /** Takes an updater, so fast successive edits never work on a stale draft. */
+  onChange(update: (d: Draft) => Draft): void;
+  dirty: boolean;
+  saving: boolean;
+  error: string | null;
+  advanced: string[];
+  onSave(): void;
+  onDelete(): void;
+}
+
+export function Editor({ draft, onChange, dirty, saving, error, advanced, onSave, onDelete }: Props) {
+  const set = (patch: Partial<Draft>) => onChange((d) => ({ ...d, ...patch }));
+  const setSteps = (fn: (steps: string[]) => string[]) => onChange((d) => ({ ...d, steps: fn(d.steps) }));
+  const setVars = (fn: (vars: DraftVariable[]) => DraftVariable[]) => onChange((d) => ({ ...d, variables: fn(d.variables) }));
+  const setStep = (i: number, text: string) => setSteps((steps) => steps.map((s, j) => (j === i ? text : s)));
+  const moveStep = (i: number, dir: -1 | 1) =>
+    setSteps((steps) => {
+      const j = i + dir;
+      if (j < 0 || j >= steps.length) return steps;
+      const out = [...steps];
+      [out[i], out[j]] = [out[j]!, out[i]!];
+      return out;
+    });
+  const setVar = (i: number, patch: Partial<DraftVariable>) => setVars((vars) => vars.map((v, j) => (j === i ? { ...v, ...patch } : v)));
+
+  // Focus a newly inserted step in the same commit, before the next keystroke arrives.
+  const focusStep = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (focusStep.current === null) return;
+    document.querySelectorAll<HTMLTextAreaElement>(".steps textarea")[focusStep.current]?.focus();
+    focusStep.current = null;
+  });
+
+  const used = [...new Set(draft.steps.flatMap((s) => [...s.matchAll(PLACEHOLDER)].map((m) => m[1]!)))];
+  const declared = new Set(draft.variables.map((v) => v.name));
+  const missing = used.filter((u) => !declared.has(u));
+
+  const addVariable = (name = "") =>
+    setVars((vars) => [...vars, { name, secret: /pass|secret|token|key/i.test(name), hasValue: false, edit: "" }]);
+
+  return (
+    <section className="editor" aria-label="Test">
+      <div className="editor-scroll">
+        <input
+          className="title-input"
+          value={draft.name}
+          onChange={(e) => set({ name: e.target.value })}
+          placeholder="Test name"
+          aria-label="Test name"
+        />
+        <label className="field">
+          <span>Site URL</span>
+          <input value={draft.baseURL} onChange={(e) => set({ baseURL: e.target.value })} placeholder="http://localhost:3000" />
+        </label>
+
+        <h3>Steps</h3>
+        <p className="muted small">
+          Describe what a person would do, one step per line. Use <code>{"{{NAME}}"}</code> for values such as emails and passwords.
+        </p>
+        <ol className="steps">
+          {draft.steps.map((s, i) => (
+            <li key={i} className="step">
+              <span className="step-num">{i + 1}</span>
+              <AutoGrow
+                value={s}
+                placeholder={i === 0 ? "Go to /login" : "e.g. Log in with email {{EMAIL}} and password {{PASSWORD}}"}
+                onChange={(e) => setStep(i, e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    focusStep.current = i + 1;
+                    setSteps((steps) => [...steps.slice(0, i + 1), "", ...steps.slice(i + 1)]);
+                  }
+                }}
+                aria-label={`Step ${i + 1}`}
+              />
+              <div className="step-tools">
+                <button className="icon" title="Move up" onClick={() => moveStep(i, -1)} disabled={i === 0}>
+                  ↑
+                </button>
+                <button className="icon" title="Move down" onClick={() => moveStep(i, 1)} disabled={i === draft.steps.length - 1}>
+                  ↓
+                </button>
+                <button
+                  className="icon"
+                  title="Remove step"
+                  onClick={() => setSteps((steps) => (steps.length > 1 ? steps.filter((_, j) => j !== i) : [""]))}
+                >
+                  ×
+                </button>
+              </div>
+            </li>
+          ))}
+        </ol>
+        <button
+          className="btn ghost"
+          onClick={() => {
+            focusStep.current = draft.steps.length;
+            setSteps((steps) => [...steps, ""]);
+          }}
+        >
+          + Add step
+        </button>
+
+        <h3>Variables</h3>
+        <p className="muted small">Values are stored in the workspace's <code>.env</code> file. The AI only ever sees the names.</p>
+        {missing.length > 0 && (
+          <div className="notice warn">
+            The steps use {missing.map((m) => `{{${m}}}`).join(", ")}.{" "}
+            {missing.map((m) => (
+              <button key={m} className="link" onClick={() => addVariable(m)}>
+                Add {m}
+              </button>
+            ))}
+          </div>
+        )}
+        {draft.variables.length > 0 && (
+          <table className="vars">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Value</th>
+                <th title="Secret values are masked everywhere">Secret</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {draft.variables.map((v, i) => (
+                <tr key={i}>
+                  <td>
+                    <input
+                      value={v.name}
+                      onChange={(e) => setVar(i, { name: e.target.value.toUpperCase() })}
+                      placeholder="EMAIL"
+                      aria-label={`Variable ${i + 1} name`}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type={v.secret ? "password" : "text"}
+                      value={v.edit ?? (v.secret ? "" : (v.stored ?? ""))}
+                      placeholder={v.secret && v.hasValue ? "•••••• (saved — type to replace)" : "value"}
+                      onChange={(e) => setVar(i, { edit: e.target.value })}
+                      autoComplete="off"
+                      aria-label={`Value of ${v.name || `variable ${i + 1}`}`}
+                    />
+                  </td>
+                  <td className="center">
+                    <input
+                      type="checkbox"
+                      checked={v.secret}
+                      onChange={(e) => setVar(i, { secret: e.target.checked })}
+                      aria-label={`${v.name || "Variable"} is secret`}
+                    />
+                  </td>
+                  <td>
+                    <button className="icon" title="Remove variable" onClick={() => setVars((vars) => vars.filter((_, j) => j !== i))}>
+                      ×
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <button className="btn ghost" onClick={() => addVariable()}>
+          + Add variable
+        </button>
+
+        <h3>When a step fails</h3>
+        <div className="segmented" role="radiogroup">
+          {(["stop", "continue"] as const).map((v) => (
+            <button key={v} role="radio" aria-checked={draft.onStepFailure === v} className={draft.onStepFailure === v ? "on" : ""} onClick={() => set({ onStepFailure: v })}>
+              {v === "stop" ? "Stop the run" : "Continue with the next step"}
+            </button>
+          ))}
+        </div>
+        {advanced.length > 0 && (
+          <p className="muted small">This test also uses {advanced.join(", ")} (edit the YAML file to change it).</p>
+        )}
+      </div>
+
+      <footer className="editor-foot">
+        {error ? <span className="error-text">{error}</span> : <span className="muted small">{dirty ? "Unsaved changes" : "Saved"}</span>}
+        <div className="spacer" />
+        <button className="btn danger ghost" onClick={onDelete}>
+          Delete
+        </button>
+        <button className="btn primary" disabled={!dirty || saving} onClick={onSave}>
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </footer>
+    </section>
+  );
+}

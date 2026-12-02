@@ -2,13 +2,30 @@
 
 Turns plain-text test steps into a verified JSON action trace by exploring a live site once with an LLM and a real browser. See [DESIGN.md](DESIGN.md).
 
-Status: **Milestones 1, 3 and 4 done; Milestone 2 in progress.** The full loop works, real models plug in (Ollama, LM Studio, llama.cpp, vLLM, hosted APIs), and a benchmark measures them. No local model passes a whole benchmark case yet: they pick the right next action most of the time but don't stop when a step is done. See the baseline in [DESIGN.md §11](DESIGN.md).
+Status: **Milestones 1, 3, 4 and the web UI done; Milestone 2 in progress.** The full loop works, real models plug in (Ollama, LM Studio, llama.cpp, vLLM, hosted APIs), and a benchmark measures them. No local model passes a whole benchmark case yet: they pick the right next action most of the time but don't stop when a step is done. See the baseline in [DESIGN.md §11](DESIGN.md).
 
 ## Setup
 
 ```powershell
 npm install
 ```
+
+## Web UI (start here)
+
+```powershell
+npm run ui
+```
+
+This opens the Testing Assistant in your browser (`http://127.0.0.1:7357`), with the local fixture site on port 3000 for the example tests in `tests/`.
+
+1. **New test** in the sidebar: write the steps in plain words, one per line. Use `{{NAME}}` for values; their values go in the Variables table (secret ones are masked) and are stored in `tests/.env`.
+2. Pick a model at the bottom of the chat and press **Run**.
+3. The assistant posts each step, every action it found (in plain words, with the Playwright locator, its reason, the effect and a screenshot), the attempts that didn't work and why, and finally the list of actions per step. **What the model saw** shows the exact prompt and answer for any decision.
+4. Switch models and run again; every run stays in the run history at the top of the chat.
+
+**AI provider & settings** (sidebar): turn providers on (Ollama, LM Studio, llama.cpp, vLLM, OpenAI, OpenRouter, or any OpenAI-compatible server), set endpoints, Ollama's context size and API keys, and press **Test** to see which models a server offers. All models of all enabled providers appear in the chat's model list. Settings live in `.explorer/ui.json`, API keys in `.explorer/secrets.env` (never sent back to the browser).
+
+Options: `npm run explorer -- ui --workspace <dir> --port <n> --no-open` (`--fixture` starts the fixture site). The server only listens on `127.0.0.1` and every API call needs a per-session token embedded in the page.
 
 The browser is set in `explorer.config.yaml` (`channel: chrome` uses the installed Chrome). To use Playwright's bundled Chromium instead, run `npx playwright install chromium` and remove that line.
 

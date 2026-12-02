@@ -1,0 +1,159 @@
+/**
+ * Runs explorations for the UI: one at a time (one browser, usually one local GPU).
+ * Every event is kept in memory for live listeners and appended to the run's events.jsonl,
+ * so a finished run's chat can be shown again later.
+ */
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { explore, type ExploreEvent } from "../agent/explore.ts";
+import { SetupError } from "../browser/perform.ts";
+import { ProviderError } from "../llm/backends/openai-compatible.ts";
+import { loadTest, TestFileError } from "../testfile.ts";
+import { modelFor, type ModelChoice, type SettingsStore } from "./settings.ts";
+import type { RunMeta, Workspace } from "./workspace.ts";
+
+/** Events as the UI sees them: the explorer's, plus the server's own. */
+export type UiEvent = (ExploreEvent | { type: "run-error"; message: string } | { type: "run-closed"; meta: RunMeta }) & { ts: string };
+
+type Listener = (e: UiEvent) => void;
+
+interface ActiveRun {
+  meta: RunMeta;
+  events: UiEvent[];
+  listeners: Set<Listener>;
+  abort: AbortController;
+  done: Promise<void>;
+}
+
+export class Busy extends Error {}
+
+export class RunManager {
+  private active?: ActiveRun;
+
+  constructor(
+    private readonly ws: Workspace,
+    private readonly settings: SettingsStore,
+    private readonly opts: { config: { promptVariant: string; maxSnapshotTokens: number } },
+  ) {}
+
+  get current(): RunMeta | undefined {
+    return this.active?.meta.status === "running" ? this.active.meta : undefined;
+  }
+
+  start(testId: string, choice: ModelChoice, headed: boolean): RunMeta {
+    if (this.current) throw new Busy(`a run is already going (${this.current.testName}); stop it first`);
+    const s = this.settings.get();
+    const testPath = this.ws.testPath(testId);
+    this.ws.loadEnv();
+    const test = loadTest(testPath);
+    const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
+    const dir = this.ws.runDir(testId, runId);
+    mkdirSync(join(dir, "shots"), { recursive: true });
+
+    const warnings: string[] = [];
+    const model = modelFor(choice, s, (m) => warnings.push(m));
+    if (choice.providerId !== "scripted") this.settings.setLastModel(choice.providerId, choice.model);
+
+    const meta: RunMeta = {
+      runId,
+      testId,
+      testName: test.file.name,
+      model: model.id,
+      startedAt: new Date().toISOString(),
+      status: "running",
+      stepsTotal: test.steps.length,
+    };
+    const run: ActiveRun = { meta, events: [], listeners: new Set(), abort: new AbortController(), done: Promise.resolve() };
+    this.active = run;
+    writeFileSync(join(dir, "meta.json"), JSON.stringify(meta, null, 2));
+
+    const push = (e: ExploreEvent | { type: "run-error"; message: string } | { type: "run-closed"; meta: RunMeta }) => {
+      const ev = { ...e, ts: new Date().toISOString() } as UiEvent;
+      run.events.push(ev);
+      appendFileSync(join(dir, "events.jsonl"), JSON.stringify(ev) + "\n");
+      for (const l of run.listeners) l(ev);
+      // Warnings raised while the model works (truncation, strategy step-down) go into the chat too.
+      while (warnings.length) push({ type: "warning", message: warnings.shift()! });
+    };
+
+    run.done = (async () => {
+      try {
+        const result = await explore({
+          test,
+          model,
+          runId,
+          signal: run.abort.signal,
+          screenshotDir: join(dir, "shots"),
+          channel: s.channel || undefined,
+          headed,
+          promptVariant: this.opts.config.promptVariant,
+          maxSnapshotTokens: this.opts.config.maxSnapshotTokens,
+          maxActionsPerStep: s.maxActionsPerStep,
+          requireReason: model.requireReason ?? s.requireReason,
+          runsDir: this.ws.runsDir(testId),
+          onEvent: push,
+        });
+        writeFileSync(join(dir, "trace.json"), JSON.stringify(result.trace, null, 2) + "\n");
+        meta.stepsPassed = result.trace.steps.filter((x) => x.status === "passed").length;
+        meta.status = run.abort.signal.aborted ? "stopped" : result.trace.status;
+      } catch (e) {
+        const known = e instanceof ProviderError || e instanceof SetupError || e instanceof TestFileError;
+        const message = known ? (e as Error).message : `unexpected error: ${(e as Error).stack ?? e}`;
+        meta.status = "error";
+        meta.error = message.split("\n")[0];
+        push({ type: "run-error", message });
+      } finally {
+        meta.finishedAt = new Date().toISOString();
+        writeFileSync(join(dir, "meta.json"), JSON.stringify(meta, null, 2));
+        push({ type: "run-closed", meta: { ...meta } });
+        run.listeners.clear();
+      }
+    })();
+    return { ...meta };
+  }
+
+  stop(runId: string): boolean {
+    if (this.active?.meta.runId !== runId || this.active.meta.status !== "running") return false;
+    this.active.abort.abort();
+    return true;
+  }
+
+  /** Waits for the active run (tests). */
+  async idle() {
+    await this.active?.done;
+  }
+
+  /**
+   * Past events, then live ones until the run closes. Returns an unsubscribe function.
+   * For finished runs, reads events.jsonl.
+   */
+  subscribe(testId: string, runId: string, listener: Listener, onEnd: () => void): () => void {
+    const a = this.active;
+    if (a && a.meta.runId === runId && a.meta.testId === testId) {
+      for (const e of a.events) listener(e);
+      if (a.meta.status !== "running") {
+        onEnd();
+        return () => {};
+      }
+      const l: Listener = (e) => {
+        listener(e);
+        if (e.type === "run-closed") onEnd();
+      };
+      a.listeners.add(l);
+      return () => a.listeners.delete(l);
+    }
+    for (const e of this.events(testId, runId)) listener(e);
+    onEnd();
+    return () => {};
+  }
+
+  events(testId: string, runId: string): UiEvent[] {
+    const p = join(this.ws.runDir(testId, runId), "events.jsonl");
+    if (!existsSync(p)) return [];
+    return readFileSync(p, "utf8")
+      .split("\n")
+      .filter((l) => l.trim())
+      .map((l) => JSON.parse(l) as UiEvent);
+  }
+}

@@ -1,0 +1,6 @@
+name: Add to cart
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /catalog
+  - Add the "Blue Mug" to the cart
+  - Verify the cart shows 1 item

@@ -28,6 +28,8 @@ const USAGE = `Usage:
   explorer bench   [--mode e2e|decisions] <models> [--cases a,b] [--runs N] [--prompts v1,v2]
                    [--require-reason true|false] [--out DIR]
   explorer bench record          re-record decision points with the reference model
+  explorer ui      [--workspace tests] [--port 7357] [--fixture] [--no-open]
+                   the web UI: write tests, pick a model, watch the AI explore in a chat
 
 <models> for bench: --models name1,name2 (config names, scripted:<file>, or "reference")
                     and/or --provider <provider> --model id1,id2
@@ -360,6 +362,28 @@ async function cmdBench(args: string[]) {
   return 0;
 }
 
+async function cmdUi(args: string[]) {
+  const { values: o } = parseArgs({
+    args,
+    allowNegative: true,
+    options: {
+      workspace: { type: "string", default: "tests" },
+      port: { type: "string", default: "7357" },
+      fixture: { type: "boolean", default: false },
+      open: { type: "boolean", default: true },
+      dev: { type: "boolean", default: false },
+    },
+  });
+  const { startUi } = await import("./server/index.ts");
+  const running = await startUi({ workspace: o.workspace, port: Number(o.port), fixture: o.fixture, open: o.open, dev: o.dev });
+  console.log(`Testing Assistant: ${running.ui.url}`);
+  console.log(`  workspace: ${resolve(o.workspace)}`);
+  if (o.fixture) console.log(running.site ? `  fixture site: ${running.site.url}` : "  ! fixture site not started: port 3000 is busy");
+  console.log("  Ctrl+C to stop.");
+  await new Promise(() => {}); // keep running
+  return 0;
+}
+
 class UsageError extends Error {}
 
 async function main() {
@@ -369,6 +393,7 @@ async function main() {
     else if (cmd === "replay") process.exitCode = await cmdReplay(rest);
     else if (cmd === "probe") process.exitCode = await cmdProbe(rest);
     else if (cmd === "bench") process.exitCode = await cmdBench(rest);
+    else if (cmd === "ui") process.exitCode = await cmdUi(rest);
     else if (cmd === "help" || cmd === "--help" || cmd === "-h") console.log(USAGE);
     else throw new UsageError(cmd ? `unknown command "${cmd}"` : "no command");
   } catch (e) {

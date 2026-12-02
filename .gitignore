@@ -6,3 +6,6 @@ runs/
 !bench/suite/.env
 test-results/
 bench/results/
+tests/.env
+tests/.runs/
+.explorer/

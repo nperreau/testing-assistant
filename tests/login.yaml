@@ -1,0 +1,9 @@
+name: Login
+baseURL: http://127.0.0.1:3000
+variables:
+  EMAIL:    { from: env }
+  PASSWORD: { from: env, secret: true }
+steps:
+  - Go to /login
+  - Log in with email {{EMAIL}} and password {{PASSWORD}}
+  - Verify the heading "Welcome" is visible

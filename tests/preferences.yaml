@@ -1,0 +1,9 @@
+name: Preferences
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /preferences
+  - Set the language to German
+  - Choose the Dark theme
+  - Turn off email notifications
+  - Save the preferences
+  - Verify the status says "Preferences saved"

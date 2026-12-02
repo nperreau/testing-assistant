@@ -1,0 +1,247 @@
+/**
+ * The local web UI's HTTP server.
+ *
+ * Security: listens on 127.0.0.1 only; rejects requests whose Host isn't 127.0.0.1/localhost
+ * (blocks DNS rebinding); every /api call needs the per-session token that is embedded in the
+ * page (header `x-ui-token`, or `?token=` where the browser can't set headers: SSE, images).
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AddressInfo } from "node:net";
+import { build } from "esbuild";
+import { ZodError } from "zod";
+import { TestFileError } from "../testfile.ts";
+import { Busy, type RunManager } from "./runs.ts";
+import { listModels, ProviderSchema, type SettingsStore } from "./settings.ts";
+import { NotFound, ValidationError, type Workspace } from "./workspace.ts";
+
+const WEB_DIR = fileURLToPath(new URL("../../web/", import.meta.url));
+
+interface Bundle {
+  js: string;
+  css: string;
+}
+
+async function bundleWeb(): Promise<Bundle> {
+  const out = await build({
+    entryPoints: { app: join(WEB_DIR, "main.tsx") },
+    bundle: true,
+    write: false,
+    outdir: "out",
+    format: "esm",
+    target: "es2022",
+    jsx: "automatic",
+    sourcemap: "inline",
+    define: { "process.env.NODE_ENV": '"production"' },
+    logLevel: "silent",
+  });
+  const file = (ext: string) => out.outputFiles.find((f) => f.path.endsWith(ext))?.text ?? "";
+  return { js: file(".js"), css: file(".css") };
+}
+
+export interface UiServerOptions {
+  ws: Workspace;
+  settings: SettingsStore;
+  runs: RunManager;
+  port: number;
+  /** Rebuild the frontend on every page load (frontend development). */
+  dev?: boolean;
+}
+
+export interface UiServer {
+  url: string;
+  token: string;
+  server: Server;
+  close(): Promise<void>;
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function send(res: ServerResponse, status: number, body: string | Buffer, type: string) {
+  res.writeHead(status, {
+    "content-type": type,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  res.end(body);
+}
+
+const json = (res: ServerResponse, status: number, data: unknown) => send(res, status, JSON.stringify(data), "application/json");
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(415, "expected application/json");
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > 1_000_000) throw new HttpError(413, "request too large");
+    chunks.push(c as Buffer);
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw new HttpError(400, "invalid JSON");
+  }
+}
+
+export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
+  const { ws, settings, runs } = opts;
+  const token = randomBytes(24).toString("hex");
+  let bundle = await bundleWeb();
+  let port = 0;
+
+  const page = () => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ui-token" content="${token}">
+<title>Testing Assistant</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body><div id="root"></div><script type="module" src="/app.js"></script></body>
+</html>`;
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const host = req.headers.host ?? "";
+    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) throw new HttpError(403, "forbidden host");
+    const url = new URL(req.url ?? "/", `http://${host}`);
+    const path = url.pathname;
+    const method = req.method ?? "GET";
+
+    // ---- static ----
+    if (method === "GET" && path === "/") {
+      if (opts.dev) bundle = await bundleWeb();
+      return send(res, 200, page(), "text/html; charset=utf-8");
+    }
+    if (method === "GET" && path === "/app.js") return send(res, 200, bundle.js, "text/javascript; charset=utf-8");
+    if (method === "GET" && path === "/app.css") return send(res, 200, bundle.css, "text/css; charset=utf-8");
+    if (method === "GET" && path === "/favicon.ico") return send(res, 204, "", "image/x-icon");
+    if (!path.startsWith("/api/")) throw new HttpError(404, "not found");
+
+    // ---- API ----
+    const given = req.headers["x-ui-token"] ?? url.searchParams.get("token");
+    if (given !== token) throw new HttpError(401, "missing or wrong token");
+
+    const parts = path.split("/").filter(Boolean).slice(1).map(decodeURIComponent); // after "api"
+    const [a, b, c, d, e, f] = parts;
+
+    if (a === "state" && method === "GET") {
+      return json(res, 200, { workspace: resolve(ws.dir), tests: ws.list(), settings: settings.public(), activeRun: runs.current ?? null });
+    }
+
+    if (a === "models" && method === "GET") {
+      const enabled = settings.get().providers.filter((p) => p.enabled);
+      return json(res, 200, await Promise.all(enabled.map((p) => listModels(p))));
+    }
+
+    if (a === "providers" && b === "check" && method === "POST") {
+      const body = (await readJson(req)) as { provider: unknown; apiKey?: string };
+      return json(res, 200, await listModels(ProviderSchema.parse(body.provider), 6000, body.apiKey));
+    }
+
+    if (a === "settings" && method === "PUT") {
+      const body = (await readJson(req)) as { settings: unknown; apiKeys?: Record<string, string> };
+      return json(res, 200, settings.save(body.settings, body.apiKeys ?? {}));
+    }
+
+    if (a === "tests") {
+      if (!b && method === "GET") return json(res, 200, ws.list());
+      if (!b && method === "POST") {
+        const body = (await readJson(req)) as { name?: string; baseURL?: string };
+        const name = (body.name ?? "").trim();
+        if (!name) throw new HttpError(400, "give the test a name");
+        return json(res, 201, { id: ws.create(name, body.baseURL) });
+      }
+      if (b && !c) {
+        if (method === "GET") return json(res, 200, ws.get(b));
+        if (method === "PUT") return json(res, 200, ws.save(b, await readJson(req)));
+        if (method === "DELETE") {
+          ws.delete(b);
+          return json(res, 200, { ok: true });
+        }
+      }
+      if (b && c === "runs") {
+        if (!d && method === "GET") return json(res, 200, ws.runs(b));
+        if (!d && method === "POST") {
+          const body = (await readJson(req)) as { providerId?: string; model?: string; headed?: boolean };
+          if (!body.providerId || !body.model) throw new HttpError(400, "choose a model first");
+          return json(res, 201, runs.start(b, { providerId: body.providerId, model: body.model }, !!body.headed));
+        }
+        if (d && e === "stop" && method === "POST") return json(res, 200, { stopped: runs.stop(d) });
+        if (d && e === "events" && method === "GET") return streamEvents(req, res, b, d);
+        if (d && e === "trace" && method === "GET") {
+          const p = join(ws.runDir(b, d), "trace.json");
+          if (!existsSync(p)) throw new HttpError(404, "this run has no trace");
+          return send(res, 200, readFileSync(p), "application/json");
+        }
+        if (d && e === "shots" && f && method === "GET") {
+          if (!/^[A-Za-z0-9.-]+\.jpg$/.test(f)) throw new HttpError(400, "bad file name");
+          const p = join(ws.runDir(b, d), "shots", f);
+          if (!existsSync(p)) throw new HttpError(404, "no such screenshot");
+          return send(res, 200, readFileSync(p), "image/jpeg");
+        }
+        if (d && e === "decisions" && f !== undefined && method === "GET") {
+          const p = join(ws.runDir(b, d), "decisions.jsonl");
+          if (!existsSync(p)) throw new HttpError(404, "no decision log");
+          const line = readFileSync(p, "utf8").split("\n").filter((l) => l.trim())[Number(f)];
+          if (!line) throw new HttpError(404, "no such decision");
+          return send(res, 200, line, "application/json");
+        }
+      }
+    }
+    throw new HttpError(404, `no route for ${method} ${path}`);
+  }
+
+  function streamEvents(req: IncomingMessage, res: ServerResponse, testId: string, runId: string) {
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+      connection: "keep-alive",
+    });
+    const write = (data: unknown) => res.write(`data: ${JSON.stringify(data)}\n\n`);
+    const unsubscribe = runs.subscribe(testId, runId, write, () => {
+      res.write("event: end\ndata: {}\n\n");
+      res.end();
+    });
+    req.on("close", unsubscribe);
+  }
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((e: unknown) => {
+      if (res.headersSent) return res.end();
+      const status =
+        e instanceof HttpError ? e.status
+        : e instanceof NotFound ? 404
+        : e instanceof ValidationError || e instanceof ZodError || e instanceof TestFileError ? 400
+        : e instanceof Busy ? 409
+        : 500;
+      const message = e instanceof ZodError ? e.issues.map((i) => i.message).join("; ") : (e as Error).message;
+      json(res, status, { error: message });
+    });
+  });
+
+  await new Promise<void>((ok, fail) => {
+    server.once("error", fail);
+    server.listen(opts.port, "127.0.0.1", () => ok());
+  });
+  port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    token,
+    server,
+    close: () => new Promise((r) => server.close(() => r())),
+  };
+}

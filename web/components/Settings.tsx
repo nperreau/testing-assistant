@@ -1,0 +1,195 @@
+import { useState } from "react";
+import { api, type Provider, type ProviderModels, type PublicSettings, type Settings } from "../api.ts";
+import { Modal } from "./Modal.tsx";
+
+interface Props {
+  settings: PublicSettings;
+  onClose(): void;
+  onSaved(s: PublicSettings): void;
+  onError(e: unknown): void;
+}
+
+export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
+  const [s, setS] = useState<PublicSettings>(structuredClone(settings));
+  const [keys, setKeys] = useState<Record<string, string>>({});
+  const [checks, setChecks] = useState<Record<string, ProviderModels | "checking">>({});
+  const [saving, setSaving] = useState(false);
+
+  const setProvider = (id: string, patch: Partial<Provider>) =>
+    setS({ ...s, providers: s.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)) });
+
+  const check = async (p: Provider) => {
+    setChecks((c) => ({ ...c, [p.id]: "checking" }));
+    try {
+      const r = await api.checkProvider(p, keys[p.id] || undefined);
+      setChecks((c) => ({ ...c, [p.id]: r }));
+    } catch (e) {
+      setChecks((c) => ({ ...c, [p.id]: { providerId: p.id, ok: false, models: [], error: String(e) } }));
+    }
+  };
+
+  const addCustom = () => {
+    let n = 1;
+    while (s.providers.some((p) => p.id === `custom-${n}`)) n++;
+    setS({
+      ...s,
+      providers: [
+        ...s.providers,
+        { id: `custom-${n}`, name: `Custom ${n}`, kind: "openai-compatible", endpoint: "http://localhost:8000/v1", enabled: true, hasKey: false },
+      ],
+    });
+  };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const plain: Settings = { ...s, providers: s.providers.map(({ hasKey: _h, ...p }) => p) };
+      onSaved(await api.saveSettings(plain, keys));
+    } catch (e) {
+      onError(e);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title="AI provider & settings" onClose={onClose} wide>
+      <div className="settings">
+        <section>
+          <h4>AI providers</h4>
+          <p className="muted small">
+            Turn on the servers you use. The model list in the chat shows every model they offer, so you can switch models per run.
+            Ollama is called through its native API (its OpenAI-style endpoint cuts long prompts to 2048 tokens).
+          </p>
+          <div className="providers">
+            {s.providers.map((p) => {
+              const c = checks[p.id];
+              return (
+                <div key={p.id} className={`provider ${p.enabled ? "" : "off"}`}>
+                  <div className="provider-head">
+                    <label className="switch">
+                      <input type="checkbox" checked={p.enabled} onChange={(e) => setProvider(p.id, { enabled: e.target.checked })} />
+                      <span />
+                    </label>
+                    <input className="provider-name" value={p.name} onChange={(e) => setProvider(p.id, { name: e.target.value })} aria-label="Provider name" />
+                    <span className="chip">{p.kind === "ollama" ? "Ollama API" : "OpenAI-compatible"}</span>
+                    <div className="spacer" />
+                    <button className="btn ghost small" onClick={() => void check(p)} disabled={c === "checking"}>
+                      {c === "checking" ? "Checking…" : "Test"}
+                    </button>
+                    {p.id.startsWith("custom-") && (
+                      <button className="icon" title="Remove" onClick={() => setS({ ...s, providers: s.providers.filter((x) => x.id !== p.id) })}>
+                        ×
+                      </button>
+                    )}
+                  </div>
+                  {p.enabled && (
+                    <div className="provider-body">
+                      <label className="field">
+                        <span>Endpoint</span>
+                        <input value={p.endpoint} onChange={(e) => setProvider(p.id, { endpoint: e.target.value })} />
+                      </label>
+                      {p.kind === "ollama" ? (
+                        <label className="field narrow">
+                          <span>Context (tokens)</span>
+                          <input
+                            type="number"
+                            min={2048}
+                            step={1024}
+                            value={p.contextLength ?? 8192}
+                            onChange={(e) => setProvider(p.id, { contextLength: Number(e.target.value) || 8192 })}
+                          />
+                        </label>
+                      ) : (
+                        <label className="field">
+                          <span>API key {p.hasKey && !keys[p.id] && <span className="chip ok">saved</span>}</span>
+                          <input
+                            type="password"
+                            autoComplete="off"
+                            placeholder={p.hasKey ? "•••••• (type to replace)" : "not needed for local servers"}
+                            value={keys[p.id] ?? ""}
+                            onChange={(e) => setKeys({ ...keys, [p.id]: e.target.value })}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+                  {c && c !== "checking" && (
+                    <div className={`provider-check ${c.ok ? "ok" : "bad"}`}>
+                      {c.ok
+                        ? c.models.length
+                          ? `✓ ${c.models.length} model${c.models.length === 1 ? "" : "s"}: ${c.models.slice(0, 8).map((m) => m.id).join(", ")}${c.models.length > 8 ? ", …" : ""}`
+                          : "✓ Reachable, but it offers no models"
+                        : `✗ ${c.error}`}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <button className="btn ghost" onClick={addCustom}>
+            + Add an OpenAI-compatible server
+          </button>
+        </section>
+
+        <section className="grid2">
+          <div>
+            <h4>Model behaviour</h4>
+            <label className="field">
+              <span>JSON output</span>
+              <select value={s.json} onChange={(e) => setS({ ...s, json: e.target.value as Settings["json"] })}>
+                <option value="auto">Automatic (best the server supports)</option>
+                <option value="native-schema">Server enforces the schema</option>
+                <option value="json-mode">Server JSON mode</option>
+                <option value="prompt-only">Prompt only (parse the text)</option>
+              </select>
+            </label>
+            <div className="row">
+              <label className="field narrow">
+                <span>Temperature</span>
+                <input type="number" min={0} max={2} step={0.1} value={s.temperature} onChange={(e) => setS({ ...s, temperature: Number(e.target.value) })} />
+              </label>
+              <label className="field narrow">
+                <span>Max answer tokens</span>
+                <input type="number" min={64} step={64} value={s.maxTokens} onChange={(e) => setS({ ...s, maxTokens: Number(e.target.value) || 1024 })} />
+              </label>
+              <label className="field narrow">
+                <span>Max actions per step</span>
+                <input type="number" min={1} max={30} value={s.maxActionsPerStep} onChange={(e) => setS({ ...s, maxActionsPerStep: Number(e.target.value) || 8 })} />
+              </label>
+            </div>
+            <label className="check">
+              <input type="checkbox" checked={s.requireReason} onChange={(e) => setS({ ...s, requireReason: e.target.checked })} />
+              Ask the model for a reason before every action
+            </label>
+          </div>
+          <div>
+            <h4>Browser</h4>
+            <label className="field">
+              <span>Browser to explore with</span>
+              <select value={s.channel} onChange={(e) => setS({ ...s, channel: e.target.value })}>
+                <option value="chrome">Google Chrome (installed)</option>
+                <option value="msedge">Microsoft Edge (installed)</option>
+                <option value="">Playwright's Chromium (npx playwright install chromium)</option>
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={s.headed} onChange={(e) => setS({ ...s, headed: e.target.checked })} />
+              Show the browser window by default
+            </label>
+          </div>
+        </section>
+      </div>
+      <footer className="modal-foot">
+        <span className="muted small">API keys are stored in .explorer/secrets.env on this computer and never shown again.</span>
+        <div className="spacer" />
+        <button className="btn ghost" onClick={onClose}>
+          Cancel
+        </button>
+        <button className="btn primary" onClick={() => void save()} disabled={saving}>
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}

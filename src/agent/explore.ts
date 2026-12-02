@@ -33,9 +33,26 @@ export type ExploreEvent =
   | { type: "run-started"; runId: string; name: string; model: string; browser: string; logPath: string }
   | { type: "warning"; message: string }
   | { type: "step-started"; stepId: string; text: string }
-  | { type: "action"; stepId: string; actionId: string; summary: string; observed?: Observed; fragile: boolean }
-  | { type: "rejected"; stepId: string; message: string }
-  | { type: "step-finished"; stepId: string; status: Step["status"]; failure?: string }
+  /** The model is being asked for the next decision (`turn` counts within the step). */
+  | { type: "deciding"; stepId: string; turn: number }
+  | {
+      type: "action";
+      stepId: string;
+      actionId: string;
+      summary: string;
+      observed?: Observed;
+      fragile: boolean;
+      /** The model's own explanation, when it gave one. */
+      reason?: string;
+      /** Index of the decision in the decision log (0-based), to look up the prompt. */
+      decision: number;
+      /** File name of a screenshot taken after the action (in `screenshotDir`). */
+      screenshot?: string;
+      /** The recorded action itself (locator, value, fingerprint, observed effect). */
+      trace: TraceAction;
+    }
+  | { type: "rejected"; stepId: string; message: string; attempted?: string; reason?: string; decision: number }
+  | { type: "step-finished"; stepId: string; status: Step["status"]; failure?: string; screenshot?: string }
   | { type: "replay-started" }
   | { type: "replay-finished"; passed: boolean; failedAction?: string; error?: string }
   | { type: "state-saved"; path: string }
@@ -66,6 +83,12 @@ export interface ExploreOptions {
   settle?: SettleOptions;
   runsDir?: string;
   onEvent?: (e: ExploreEvent) => void;
+  /** Use this id for the run (and its decision-log folder) instead of a generated one. */
+  runId?: string;
+  /** Stops the run before the next decision. Steps not reached stay "not-run". */
+  signal?: AbortSignal;
+  /** Save a JPEG of the page after every action and at failed steps, in this folder. */
+  screenshotDir?: string;
   /** Called with each verified action right before it runs (the benchmark uses it to see which element was targeted). */
   beforeAction?: (action: TraceAction, page: Page) => Promise<void>;
 }
@@ -97,7 +120,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     emit({ type: "warning", message: `{{${name}}} is shorter than 3 characters and can't be hidden from the model by value.` });
   }
 
-  const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
+  const runId = opts.runId ?? `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
   const logPath = join(opts.runsDir ?? "runs", runId, "decisions.jsonl");
   const log = new DecisionLog(logPath, redactor);
   const system = loadSystemPrompt(promptVariant);
@@ -154,6 +177,12 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       let finished = false;
 
       for (let turn = 1; turn <= maxActions + 1 && !finished; turn++) {
+        if (opts.signal?.aborted) {
+          step.status = "failed";
+          step.failure = "stopped by the user";
+          stopped = true;
+          break;
+        }
         if (turn > maxActions) {
           step.status = "failed";
           step.failure = `no "done" after ${maxActions} actions${lastError ? `; last error: ${lastError}` : ""}`;
@@ -178,6 +207,8 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         };
         const messages = buildMessages({ system, requireReason: opts.requireReason, ...input });
 
+        emit({ type: "deciding", stepId: step.id, turn });
+        const decisionIndex = stats.modelCalls;
         stats.modelCalls++;
         let decision;
         try {
@@ -207,7 +238,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             // The previous action failed; "done" now would record a step that didn't happen.
             lastError = `the last action failed (${lastError.split("\n")[0]}); fix it, or reply with "fail" if the step can't be done`;
             stats.rejections++;
-            emit({ type: "rejected", stepId: step.id, message: lastError });
+            emit({ type: "rejected", stepId: step.id, message: lastError, attempted: "done", decision: decisionIndex });
             continue;
           }
           step.status = "passed";
@@ -259,16 +290,36 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           done.push(summary);
           last = { key, effect: hasEffect(observed) };
           lastError = undefined;
-          emit({ type: "action", stepId: step.id, actionId: action.id, summary, observed: action.observed, fragile });
+          const screenshot = await shoot(page, opts.screenshotDir, action.id);
+          emit({
+            type: "action",
+            stepId: step.id,
+            actionId: action.id,
+            summary,
+            observed: action.observed,
+            fragile,
+            reason: decision.reason,
+            decision: decisionIndex,
+            screenshot,
+            trace: action,
+          });
         } catch (e) {
           if (!(e instanceof HarnessError)) throw e;
           lastError = redactor.redact(shortError(e));
           stats.rejections++;
-          emit({ type: "rejected", stepId: step.id, message: lastError });
+          emit({
+            type: "rejected",
+            stepId: step.id,
+            message: lastError,
+            attempted: describeDecision(decision),
+            reason: decision.reason,
+            decision: decisionIndex,
+          });
         }
       }
 
-      emit({ type: "step-finished", stepId: step.id, status: step.status, failure: step.failure });
+      const endShot = step.status === "failed" ? await shoot(page, opts.screenshotDir, `${step.id}-failed`) : undefined;
+      emit({ type: "step-finished", stepId: step.id, status: step.status, failure: step.failure, screenshot: endShot });
       if (step.status === "failed" && test.file.settings.onStepFailure === "stop") stopped = true;
     }
     await context.close();
@@ -299,6 +350,31 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   stats.durationMs = Date.now() - started;
   emit({ type: "run-finished", status: trace.status, stats });
   return { trace: redactor.redactDeep(trace), runId, logPath, stats };
+}
+
+/** Viewport screenshot for the UI; never fails the run. */
+async function shoot(page: Page, dir: string | undefined, name: string): Promise<string | undefined> {
+  if (!dir) return undefined;
+  const file = `${name}.jpg`;
+  try {
+    await page.screenshot({ path: join(dir, file), type: "jpeg", quality: 60, timeout: 5000 });
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the model asked for, in one line (for rejected attempts). */
+function describeDecision(d: ActingDecision): string {
+  const parts: string[] = [d.action];
+  if ("ref" in d && d.ref) parts.push(`[ref=${d.ref}]`);
+  if (d.action === "goto") parts.push(d.url);
+  if (d.action === "fill") parts.push(`= ${d.value}`);
+  if (d.action === "select") parts.push(`= ${d.option}`);
+  if (d.action === "check") parts.push(`= ${d.checked}`);
+  if (d.action === "press") parts.push(d.key);
+  if (d.action === "assert") parts.push(d.kind, ...(d.expected !== undefined ? [`"${d.expected}"`] : []));
+  return parts.join(" ");
 }
 
 /**

@@ -541,7 +541,8 @@ bench record                                     # re-record decision points wit
 3. ✅ **End-to-end benchmark** (done 2026-12-02): 8 graded cases, goldens, reference model at 100%, `bench --mode e2e`, report.
 4. ✅ **Decision bench** (done 2026-12-02): `bench record`, 63 decision points, `bench --mode decisions`.
 5. Later: compiler to Playwright, healing.
-6. Later: a local UI on top of the same engine — step list, live browser view, actions appearing as they're found, edit a failed step or add a hint and re-run only that step, accept/reject actions. To be designed separately.
+6. ✅ **Web UI** (done 2026-12-02, §16): test list, step editor, variables, chat with live actions, model switching, run history, provider settings. Next for it: replies in the chat (a hint for a failed step, then re-run only that step), export to `.spec.ts` once the compiler exists, live browser view.
+7. Later: **plan, then act** — one call splits each step into small actions from its text, one call per action picks the element; the step ends when the list does, so the model no longer has to judge "is this step done?" (its weakest skill per §11). Measured with the benchmark before adopting.
 
 ## 14. Decisions log
 
@@ -553,7 +554,7 @@ bench record                                     # re-record decision points wit
 | Step failure          | Test setting `onStepFailure`, default `stop`; CLI override               | §2, §7  |
 | Snapshot and names    | Playwright `ariaSnapshot({ mode: "ai" })`; full names via default-mode snapshot of the chosen element | §5, §8 |
 | Healing, compiler     | Out of scope for now                                                     | §1      |
-| Interface             | CLI first (batch, file in → file out); a UI designed later on the same engine | §12, §13 |
+| Interface             | CLI first; then a local web app (`explorer ui`), not Electron: no runtime to ship, plain HTTP into the engine, testable as a web page | §12, §16 |
 | Data-changing tests   | `setup` HTTP requests before exploring and before the replay (added during M1) | §2 |
 | Ollama                | Native `/api/chat` with `num_ctx`, not its OpenAI-compatible endpoint (truncates to 2048 tokens) | §4 |
 | Benchmark scoring     | By targeted element (`data-bench-id`), exact action match per step; reference model must score 100% | §11 |
@@ -562,3 +563,32 @@ bench record                                     # re-record decision points wit
 
 - **`aria-ref=` selector** is not in Playwright's typed API. If a future version drops it, fallback: resolve refs through `boxes` + `elementFromPoint`, or match the snapshot node to the DOM by role+name+position. Decide only if needed.
 - **Saved state expiry:** sessions in a saved state file expire. Should `explore` detect a stale state (e.g. redirected to login on the first `goto`) and say so, or is a failing first step clear enough?
+
+## 16. Web UI
+
+`explorer ui` (or `npm run ui`) starts a small HTTP server in the engine's own process and opens the browser. Same repo, separate folders: the engine in `src/` stays a library; `src/server/` is a thin HTTP layer; the React frontend is `web/`, bundled by esbuild when the server starts.
+
+```
+browser (React)  ──HTTP + SSE──►  src/server/  ──function calls──►  explore() / createModel() / …
+```
+
+**Screens.** Sidebar (tests, new test, settings) · editor (name, site URL, steps, variables, on-failure setting) · chat (run history, live messages, model picker, Run/Stop).
+
+**Chat messages** come straight from explorer events: `run-started`, `step-started`, `deciding` (typing indicator), `action` (plain-language description from the recorded action, Playwright locator, the model's reason, observed effect, screenshot, link to the exact prompt), `rejected` (what the model tried and why it was refused), `step-finished`, replay, and a closing summary with every action per step ("Copy as text"). Engine additions for this: `runId`, `signal` (stop), `screenshotDir`, `deciding` events, reasons and the trace action on events.
+
+**Storage.**
+
+| What | Where |
+|---|---|
+| Tests | `tests/*.yaml` (the normal test format; fields the UI doesn't edit are kept) |
+| Variable values | `tests/.env` (copied from `.env.example` on first start) |
+| Runs | `tests/.runs/<test>/<run>/`: `meta.json`, `events.jsonl` (the chat), `trace.json`, `decisions.jsonl`, `shots/*.jpg` |
+| UI settings | `.explorer/ui.json` |
+| API keys | `.explorer/secrets.env`, loaded into the process environment; the browser only learns `hasKey` |
+
+**API.** `GET /api/state`, `GET /api/models` (asks every enabled provider: Ollama `/api/tags`, others `/models`), `POST /api/providers/check`, `PUT /api/settings`, `GET|POST /api/tests`, `GET|PUT|DELETE /api/tests/:id`, `GET|POST /api/tests/:id/runs`, `POST …/runs/:run/stop`, `GET …/runs/:run/events` (Server-Sent Events: past events, then live), `…/trace`, `…/shots/:file`, `…/decisions/:n`. One run at a time (409 otherwise).
+
+**Security.** Listens on `127.0.0.1` only. Requests whose `Host` isn't `127.0.0.1:<port>`/`localhost:<port>` are refused (DNS rebinding). Every `/api` call needs a random per-session token that is embedded in the page (header, or `?token=` for SSE and images); other sites can't read the page, so they can't get it. Writes must be `application/json`. Ids are validated against path tricks. Screenshots stay on this computer; note that they show the page as rendered, so a secret typed into a field that doesn't mask it would be visible in them.
+
+**Model choice.** Each run names a provider and a model id; the server builds the model with the provider's endpoint, Ollama context size or API key variable, and the shared behaviour settings (JSON strategy, temperature, max tokens, max actions per step, reason). The last choice is remembered.
+

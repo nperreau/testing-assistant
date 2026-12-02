@@ -1,0 +1,195 @@
+/**
+ * The workspace: a folder of YAML test files, a `.env` with their variable values, and
+ * `.runs/<test>/<run>/` with every run (events, trace, screenshots, decision log).
+ */
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { z } from "zod";
+import { placeholdersIn, TestFileSchema } from "../testfile.ts";
+import { readEnvFile, writeEnvValue } from "./envfile.ts";
+
+const ID = /^[a-z0-9][a-z0-9-]*$/;
+
+export interface TestSummary {
+  id: string;
+  name: string;
+  steps: number;
+  lastRun?: RunMeta;
+}
+
+export interface VariableDto {
+  name: string;
+  secret: boolean;
+  /** Only for non-secret variables. */
+  value?: string;
+  hasValue: boolean;
+}
+
+export interface TestDto {
+  id: string;
+  name: string;
+  baseURL: string;
+  steps: string[];
+  variables: VariableDto[];
+  onStepFailure: "stop" | "continue";
+  /** Settings the UI doesn't edit (setup, useState, saveState), kept as they are. */
+  advanced: string[];
+}
+
+export const SaveTestSchema = z.object({
+  name: z.string().trim().min(1, "give the test a name"),
+  baseURL: z.url("the site URL must be a full URL, like http://localhost:3000"),
+  steps: z.array(z.string()).transform((s) => s.map((x) => x.trim()).filter(Boolean)).pipe(z.array(z.string()).min(1, "add at least one step")),
+  variables: z.array(
+    z.object({
+      name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "variable names: letters, digits and _"),
+      secret: z.boolean(),
+      /** undefined = keep the stored value. */
+      value: z.string().optional(),
+    }),
+  ),
+  onStepFailure: z.enum(["stop", "continue"]),
+});
+export type SaveTest = z.infer<typeof SaveTestSchema>;
+
+export interface RunMeta {
+  runId: string;
+  testId: string;
+  testName: string;
+  model: string;
+  startedAt: string;
+  finishedAt?: string;
+  status: "running" | "complete" | "incomplete" | "error" | "stopped";
+  stepsPassed?: number;
+  stepsTotal?: number;
+  error?: string;
+}
+
+export class Workspace {
+  readonly envFile: string;
+
+  constructor(readonly dir: string) {
+    mkdirSync(dir, { recursive: true });
+    this.envFile = join(dir, ".env");
+    // A fresh copy of the example values, if the workspace ships one.
+    const example = join(dir, ".env.example");
+    if (!existsSync(this.envFile) && existsSync(example)) writeFileSync(this.envFile, readFileSync(example, "utf8"));
+    this.loadEnv();
+  }
+
+  /** Variable values into the process environment (where the explorer reads them). */
+  loadEnv() {
+    for (const [k, v] of Object.entries(readEnvFile(this.envFile))) process.env[k] = v;
+  }
+
+  testPath(id: string): string {
+    if (!ID.test(id)) throw new NotFound(`no test "${id}"`);
+    return join(this.dir, `${id}.yaml`);
+  }
+
+  list(): TestSummary[] {
+    return readdirSync(this.dir)
+      .filter((f) => f.endsWith(".yaml") && !f.startsWith("."))
+      .map((f) => f.slice(0, -5))
+      .filter((id) => ID.test(id))
+      .map((id) => {
+        const raw = this.raw(id);
+        return { id, name: String(raw.name ?? id), steps: Array.isArray(raw.steps) ? raw.steps.length : 0, lastRun: this.runs(id)[0] };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private raw(id: string): Record<string, unknown> {
+    const p = this.testPath(id);
+    if (!existsSync(p)) throw new NotFound(`no test "${id}"`);
+    return (parseYaml(readFileSync(p, "utf8")) ?? {}) as Record<string, unknown>;
+  }
+
+  get(id: string): TestDto {
+    const raw = this.raw(id);
+    const env = readEnvFile(this.envFile);
+    const vars = (raw.variables ?? {}) as Record<string, { secret?: boolean; env?: string }>;
+    return {
+      id,
+      name: String(raw.name ?? id),
+      baseURL: String(raw.baseURL ?? ""),
+      steps: Array.isArray(raw.steps) ? raw.steps.map(String) : [],
+      variables: Object.entries(vars).map(([name, spec]) => {
+        const value = env[spec?.env ?? name] ?? process.env[spec?.env ?? name];
+        const secret = !!spec?.secret;
+        return { name, secret, value: secret ? undefined : value, hasValue: value !== undefined && value !== "" };
+      }),
+      onStepFailure: (raw.settings as { onStepFailure?: "stop" | "continue" } | undefined)?.onStepFailure ?? "stop",
+      advanced: ["setup", "useState", "saveState"].filter((k) => raw[k] !== undefined),
+    };
+  }
+
+  /** Creates a new test with a starter step; returns its id. */
+  create(name: string, baseURL = "http://127.0.0.1:3000"): string {
+    const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "test";
+    let id = base;
+    for (let i = 2; existsSync(join(this.dir, `${id}.yaml`)); i++) id = `${base}-${i}`;
+    writeFileSync(join(this.dir, `${id}.yaml`), stringifyYaml({ name, baseURL, steps: ["Go to /"] }));
+    return id;
+  }
+
+  save(id: string, input: unknown): TestDto {
+    const t = SaveTestSchema.parse(input);
+    const declared = new Set(t.variables.map((v) => v.name));
+    const undeclared = [...new Set(t.steps.flatMap(placeholdersIn))].filter((n) => !declared.has(n));
+    if (undeclared.length) {
+      throw new ValidationError(`the steps use ${undeclared.map((n) => `{{${n}}}`).join(", ")}: add ${undeclared.length > 1 ? "them" : "it"} under Variables`);
+    }
+
+    const raw = existsSync(this.testPath(id)) ? this.raw(id) : {};
+    const out: Record<string, unknown> = { name: t.name, baseURL: t.baseURL };
+    if (t.variables.length) {
+      out.variables = Object.fromEntries(t.variables.map((v) => [v.name, v.secret ? { from: "env", secret: true } : { from: "env" }]));
+    }
+    if (t.onStepFailure !== "stop") out.settings = { onStepFailure: t.onStepFailure };
+    for (const k of ["setup", "useState", "saveState"]) if (raw[k] !== undefined) out[k] = raw[k];
+    out.steps = t.steps;
+    if (raw.bench !== undefined) out.bench = raw.bench;
+
+    const check = TestFileSchema.safeParse(out);
+    if (!check.success) throw new ValidationError(z.prettifyError(check.error));
+    writeFileSync(this.testPath(id), stringifyYaml(out, { lineWidth: 0 }));
+
+    for (const v of t.variables) {
+      if (v.value === undefined) continue;
+      writeEnvValue(this.envFile, v.name, v.value);
+      if (v.value) process.env[v.name] = v.value;
+      else delete process.env[v.name];
+    }
+    return this.get(id);
+  }
+
+  delete(id: string) {
+    rmSync(this.testPath(id), { force: true });
+  }
+
+  // ---------- runs ----------
+
+  runsDir(testId: string): string {
+    return join(this.dir, ".runs", testId);
+  }
+
+  runDir(testId: string, runId: string): string {
+    if (!ID.test(testId) || !/^[A-Za-z0-9-]+$/.test(runId)) throw new NotFound("no such run");
+    return join(this.runsDir(testId), runId);
+  }
+
+  runs(testId: string): RunMeta[] {
+    const dir = this.runsDir(testId);
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir)
+      .map((r) => join(dir, r, "meta.json"))
+      .filter(existsSync)
+      .map((p) => JSON.parse(readFileSync(p, "utf8")) as RunMeta)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  }
+}
+
+export class NotFound extends Error {}
+export class ValidationError extends Error {}

@@ -1,0 +1,6 @@
+name: Delete account
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /account
+  - Delete the account and confirm
+  - Verify the status says "Account deleted"

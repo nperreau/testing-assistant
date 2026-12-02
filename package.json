@@ -8,7 +8,8 @@
     "explorer": "tsx src/cli.ts",
     "site": "tsx bench/site/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "ui": "tsx src/cli.ts ui --fixture"
   },
   "engines": {
     "node": ">=22"
