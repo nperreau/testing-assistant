@@ -52,6 +52,7 @@ export interface E2EOptions extends CommonOptions {
   outDir: string;
   maxSnapshotTokens?: number;
   maxActionsPerStep?: number;
+  maxFailuresInARow?: number;
   onPoint?: (p: DecisionPoint) => void;
 }
 
@@ -173,6 +174,7 @@ export async function runE2E(opts: E2EOptions): Promise<CaseRun[]> {
                 requireReason,
                 maxSnapshotTokens: opts.maxSnapshotTokens,
                 maxActionsPerStep: opts.maxActionsPerStep,
+                maxFailuresInARow: opts.maxFailuresInARow,
                 runsDir: join(opts.outDir, "runs", safe(spec.label), safe(prompt)),
                 beforeAction: async (action, page) => {
                   benchIds.set(action.id, await benchIdOf(page, action, test.values));

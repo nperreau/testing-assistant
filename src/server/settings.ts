@@ -35,6 +35,8 @@ export const SettingsSchema = z.object({
   reasoningMaxTokens: z.number().int().positive().default(4096),
   requireReason: z.boolean().default(false),
   maxActionsPerStep: z.number().int().min(1).max(30).default(8),
+  /** Fail a step after this many attempts in a row that didn't work. */
+  maxFailuresInARow: z.number().int().min(1).max(30).default(4),
   headed: z.boolean().default(false),
   /** Browser: "chrome", "msedge", "firefox", "webkit", or "" for the bundled Chromium. */
   channel: z.string().default("chrome"),

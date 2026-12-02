@@ -168,6 +168,10 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
                 <span>Max actions per step</span>
                 <input type="number" min={1} max={30} value={s.maxActionsPerStep} onChange={(e) => setS({ ...s, maxActionsPerStep: Number(e.target.value) || 8 })} />
               </label>
+              <label className="field narrow" title="Give up on a step after this many attempts in a row that didn't work">
+                <span>Max failures in a row</span>
+                <input type="number" min={1} max={30} value={s.maxFailuresInARow} onChange={(e) => setS({ ...s, maxFailuresInARow: Number(e.target.value) || 4 })} />
+              </label>
             </div>
             <label className="check">
               <input type="checkbox" checked={s.requireReason} onChange={(e) => setS({ ...s, requireReason: e.target.checked })} />

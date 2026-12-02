@@ -32,7 +32,7 @@ beforeAll(async () => {
 });
 afterAll(async () => site?.close());
 
-async function run(testFile: string, decisions: string, load: LoadOptions = {}, extra: { maxSnapshotTokens?: number } = {}) {
+async function run(testFile: string, decisions: string, load: LoadOptions = {}, extra: { maxSnapshotTokens?: number; assertTimeout?: number } = {}) {
   const t = loadTest(testFile, { baseURL: site.url, ...load });
   const events: ExploreEvent[] = [];
   const result = await explore({
@@ -255,6 +255,56 @@ steps:
     expect(r.trace.steps[1]!.status).toBe("passed");
     expect(r.trace.steps[1]!.actions).toHaveLength(1);
     expect(r.trace.status).toBe("complete");
+  });
+
+  test("failed attempts are listed for the model, repeats are refused, and the step fails after 4 in a row", async () => {
+    const { y, d } = writeCase(
+      "repeats",
+      `name: Repeats
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /login
+  - Verify that a tile "Nope" exists
+`,
+      {
+        steps: {
+          s1: [{ action: "goto", url: "/login" }, { action: "done" }],
+          // The loop seen with a real model: two failing attempts, back and forth.
+          s2: [
+            { action: "assert", kind: "visible", expected: "Nope" },
+            { action: "assert", kind: "text", expected: "Nope" },
+            { action: "assert", kind: "visible", expected: "Nope" },
+            { action: "assert", kind: "text", expected: "Nope" },
+            { action: "fail", reason: "never asked: the step already failed" },
+          ],
+        },
+      },
+    );
+    const r = await run(y, d, {}, { assertTimeout: 300 });
+    const rejected = r.events.filter((e) => e.type === "rejected" && e.stepId === "s2").map((e) => (e as { message: string }).message);
+    expect(rejected).toHaveLength(4);
+    expect(rejected[0]).toMatch(/no element contains the text "Nope"/);
+    expect(rejected[1]).toMatch(/a "text" assertion needs "ref" and "expected"/);
+    expect(rejected[2]).toMatch(/^you already tried assert visible "Nope" for this step and it didn't work/);
+    expect(rejected[3]).toMatch(/^you already tried assert text "Nope" for this step/);
+
+    const s2 = r.trace.steps[1]!;
+    expect(s2.status).toBe("failed");
+    expect(s2.failure).toMatch(/^4 attempts in a row didn't work; last error: you already tried/);
+
+    // From the second decision on, the prompt lists every attempt that didn't work, not only the last one.
+    const prompts = readFileSync(r.logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { stepId: string; messages: { content: string }[] })
+      .filter((l) => l.stepId === "s2")
+      .map((l) => l.messages[1]!.content);
+    expect(prompts).toHaveLength(4);
+    expect(prompts[0]).not.toMatch(/didn't work/);
+    expect(prompts[2]).toContain(
+      `Tried for this step and didn't work (don't repeat these):\n- assert visible "Nope" → no element contains the text "Nope"\n- assert text "Nope" → a "text" assertion needs "ref" and "expected"`,
+    );
+    expect(prompts[2]).toMatch(/Reply with a different action for the current step, or \{"action":"fail"/);
   });
 
   test("a step the model calls done without any action passes, with a warning", async () => {

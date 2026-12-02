@@ -77,6 +77,8 @@ export const ConfigSchema = z.object({
   promptVariant: z.string().default("v1"),
   maxSnapshotTokens: z.number().int().positive().default(6000),
   maxActionsPerStep: z.number().int().positive().default(8),
+  /** Fail a step after this many attempts in a row that didn't work. */
+  maxFailuresInARow: z.number().int().positive().default(4),
   /** Require a "reason" before every action. Overridable per model. */
   requireReason: z.boolean().default(false),
   defaultModel: z.string().optional(),

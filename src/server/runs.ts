@@ -120,6 +120,7 @@ export class RunManager {
           promptVariant: this.opts.config.promptVariant,
           maxSnapshotTokens: this.opts.config.maxSnapshotTokens,
           maxActionsPerStep: s.maxActionsPerStep,
+          maxFailuresInARow: s.maxFailuresInARow,
           requireReason: model.requireReason ?? s.requireReason,
           runsDir: this.ws.runsDir(testId),
           onEvent: push,

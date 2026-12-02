@@ -23,6 +23,12 @@ export interface PromptInput {
   variables: string[];
   /** One line per action already done in this step, e.g. `fill textbox "Email" = {{EMAIL}}`. */
   done: string[];
+  /**
+   * Attempts for this step that failed since the last action that worked, one line each with why,
+   * e.g. `assert visible "Save" → no element contains the text "Save"`. Without this list the model
+   * only sees the latest error and goes back and forth between two failing attempts.
+   */
+  failed?: string[];
   lastError?: string;
   snapshot: string;
   requireReason?: boolean;
@@ -58,11 +64,14 @@ export function buildMessages(p: PromptInput): ChatMessage[] {
     `Current step: ${p.stepText}`,
     "Already done for this step:",
     p.done.length ? p.done.map((d) => `- ${d}`).join("\n") : "- nothing yet",
+    ...(p.failed?.length ? ["Tried for this step and didn't work (don't repeat these):", ...p.failed.map((f) => `- ${f}`)] : []),
     "",
     p.done.length
       ? `Does "Already done" complete the current step ("${p.stepText}")? If yes, reply {"action":"done"}. ` +
         "If not, reply with the one next action for this step only."
-      : "Reply with the first action for the current step (one JSON object).",
+      : p.failed?.length
+        ? `Reply with a different action for the current step, or {"action":"fail","reason":"..."} if it can't be done on this page.`
+        : "Reply with the first action for the current step (one JSON object).",
   ];
   if (p.requireReason) {
     parts.push('Start the JSON with "reason": first say whether the current step is already complete, then why you choose this action.');

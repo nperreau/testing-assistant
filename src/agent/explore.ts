@@ -121,6 +121,8 @@ export interface ExploreOptions {
   /** Require a "reason" before every action (see actions.schema.ts). */
   requireReason?: boolean;
   maxActionsPerStep?: number;
+  /** Fail the step after this many attempts in a row that didn't work (default 4). */
+  maxFailuresInARow?: number;
   maxSnapshotTokens?: number;
   compactSnapshot?: boolean;
   testIdAttribute?: string;
@@ -166,6 +168,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   const { test, model } = opts;
   const promptVariant = opts.promptVariant ?? "v1";
   const maxActions = opts.maxActionsPerStep ?? 8;
+  const maxFailures = opts.maxFailuresInARow ?? 4;
   const settleOpts = opts.settle ?? DEFAULT_SETTLE;
   const redactor = new Redactor(test.values);
   const emit = (e: ExploreEvent) => opts.onEvent?.(redactor.redactDeep(e));
@@ -258,6 +261,9 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
 
       const done: string[] = [];
       let lastError: string | undefined;
+      /** Attempts that failed since the last action that worked, so the model doesn't go back to them. */
+      const failed: { attempted: string; error: string }[] = [];
+      let failuresInARow = 0;
       let last: { key: string; effect: boolean } | undefined;
       let finished = false;
 
@@ -303,6 +309,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           currentStep: trace.steps.indexOf(step),
           variables: Object.keys(test.values),
           done: [...done],
+          failed: failed.map((f) => `${f.attempted} → ${f.error}`),
           lastError,
           snapshot: rendered.text,
         };
@@ -395,7 +402,11 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
 
         // Only problems caused by the model's choice become feedback ("Last error"). Anything else
         // (snapshot, settle, observe, our own browser-side code) is a harness bug and must surface.
+        const attempted = redactor.redact(describeDecision(decision));
         try {
+          if (failed.some((f) => f.attempted === attempted)) {
+            throw new HarnessError(`you already tried ${attempted} for this step and it didn't work; do something different, or reply "fail" if the step can't be done`);
+          }
           const action = await toTraceAction(page, ctx, snap, decision, `${step.id}.a${step.actions.length + 1}`, test, redactor, {
             testIdAttribute: opts.testIdAttribute ?? "data-testid",
           }).catch((e: unknown) => {
@@ -432,6 +443,9 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           done.push(summary);
           last = { key, effect: hasEffect(observed) };
           lastError = undefined;
+          // The page may have changed: earlier failures say nothing about it any more.
+          failed.length = 0;
+          failuresInARow = 0;
           const screenshot = await shoot(page, opts.screenshotDir, action.id);
           emit({
             type: "action",
@@ -449,14 +463,21 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           if (!(e instanceof HarnessError)) throw e;
           lastError = redactor.redact(shortError(e));
           stats.rejections++;
+          if (!failed.some((f) => f.attempted === attempted)) failed.push({ attempted, error: firstLine(lastError) });
+          failuresInARow++;
           emit({
             type: "rejected",
             stepId: step.id,
             message: lastError,
-            attempted: describeDecision(decision),
+            attempted,
             reason: decision.reason,
             decision: decisionIndex,
           });
+          if (failuresInARow >= maxFailures) {
+            step.status = "failed";
+            step.failure = `${failuresInARow} attempts in a row didn't work; last error: ${lastError}`;
+            break;
+          }
         }
       }
 
@@ -517,6 +538,11 @@ async function shoot(page: Page, dir: string | undefined, name: string): Promise
   } catch {
     return undefined;
   }
+}
+
+function firstLine(text: string, max = 200): string {
+  const line = text.split("\n")[0]!.trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
 /** What the model asked for, in one line (for rejected attempts). */

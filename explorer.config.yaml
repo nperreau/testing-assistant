@@ -9,6 +9,7 @@ testIdAttribute: data-testid
 promptVariant: v1
 maxSnapshotTokens: 6000
 maxActionsPerStep: 8
+maxFailuresInARow: 4          # give up on a step after this many attempts in a row that didn't work
 requireReason: false          # ask for a "reason" before every action (per-model override below)
 
 # Used when the CLI gets neither --model nor --provider.
