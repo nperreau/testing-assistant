@@ -108,25 +108,35 @@ function containerCandidates(node: SnapNode): Locator[] {
   return out;
 }
 
-/**
- * The locator matches exactly one element, and it is the target. With `textChild`, an element
- * inside the target that holds all of the target's visible text counts too: a wrapper like
- * `<div onclick><i class="icon"></i><div>OPEN FORMULATION</div></div>` is found by its text on
- * the inner div, and clicking or checking that div is clicking or checking the wrapper.
- */
-async function isExactly(page: Page, loc: Locator, handle: ElementHandle<Element>, textChild = false): Promise<boolean> {
+async function isExactly(page: Page, loc: Locator, handle: ElementHandle<Element>): Promise<boolean> {
   const pw = toPlaywright(page, loc);
   if ((await pw.count()) !== 1) return false;
-  return pw.evaluate(
-    (el, [target, textChild]) => {
-      if (el === target) return true;
-      if (!textChild || !target.contains(el)) return false;
-      const visible = (e: Element) => ((e as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim();
-      const text = visible(target);
-      return text !== "" && visible(el) === text;
-    },
-    [handle, textChild] as const,
-  );
+  return pw.evaluate((el, target) => el === target, handle);
+}
+
+/**
+ * A plain wrapper is best found by its label, and the label sits in a child: a launch-pad tile
+ * `<div onclick><i class="icon"></i><div>OPEN FORMULATION</div></div>` (Opcenter) is found by
+ * `getByText` on the inner div, never on the tile itself. So for a wrapper (no role worth a
+ * locator), target the deepest child that holds all of its visible text instead: clicking or
+ * checking that child is clicking or checking the wrapper. Undefined: keep the picked element.
+ */
+async function retarget(picked: ElementHandle<Element>, role: string): Promise<ElementHandle<Element> | undefined> {
+  if (!NO_ROLE_LOCATOR.has(role)) return undefined;
+  // No named inner functions here: tsx wraps them in `__name()`, which doesn't exist in the page.
+  const found = await picked.evaluateHandle((el) => {
+    const text = ((el as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim();
+    if (!text) return null;
+    let cur: Element = el;
+    for (;;) {
+      const next = Array.from(cur.children).find((c) => ((c as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim() === text);
+      if (!next) return cur === el ? null : cur;
+      cur = next;
+    }
+  });
+  const child = found.asElement();
+  if (!child) await found.dispose();
+  return child ?? undefined;
 }
 
 /**
@@ -137,14 +147,14 @@ export async function synthesizeTarget(
   page: Page,
   ref: string,
   node: SnapNode,
-  handle: ElementHandle<Element>,
+  picked: ElementHandle<Element>,
   redactor: Redactor,
   opts: SynthesisOptions,
 ): Promise<Target> {
   // An inert / aria-hidden element (typically the page behind a modal) can't be acted on, and role
   // locators can't even see it: say so instead of failing later with a vaguer error.
   if (!opts.forAssertion) {
-    const shut = await handle.evaluate((el) => el.closest('[inert], [aria-hidden="true"]') !== null).catch(() => false);
+    const shut = await picked.evaluate((el) => el.closest('[inert], [aria-hidden="true"]') !== null).catch(() => false);
     if (shut) {
       throw new LocatorError(
         `${describe(node)} [ref=${ref}] is inert or hidden from assistive technology ` +
@@ -152,14 +162,32 @@ export async function synthesizeTarget(
       );
     }
   }
-  const [{ role, name }, info] = await Promise.all([roleAndName(page, ref), domInfo(handle, opts.testIdAttribute)]);
+  const { role, name } = await roleAndName(page, ref);
+  const child = await retarget(picked, role ?? node.role);
+  try {
+    return await locate(page, ref, node, child ?? picked, role, name, redactor, opts);
+  } finally {
+    await child?.dispose();
+  }
+}
+
+/** Candidates for `handle`, kept only if they find exactly that element. */
+async function locate(
+  page: Page,
+  ref: string,
+  node: SnapNode,
+  handle: ElementHandle<Element>,
+  role: string | undefined,
+  name: string | undefined,
+  redactor: Redactor,
+  opts: SynthesisOptions,
+): Promise<Target> {
+  const info = await domInfo(handle, opts.testIdAttribute);
   const base = baseCandidates(info, role ?? node.role, name ?? node.name, opts.forAssertion);
-  // A plain wrapper (no role worth a locator) may be found through the child that holds its text.
-  const textChild = NO_ROLE_LOCATOR.has(role ?? node.role);
 
   const accepted: Locator[] = [];
   for (const c of base) {
-    if (await isExactly(page, c, handle, textChild)) accepted.push(c);
+    if (await isExactly(page, c, handle)) accepted.push(c);
     if (accepted.length > MAX_ALTERNATES) break;
   }
 
@@ -171,7 +199,7 @@ export async function synthesizeTarget(
       if ((await toPlaywright(page, container).count()) !== 1) continue;
       for (const i of inner) {
         const c: Locator = { kind: "within", container, inner: i };
-        if (await isExactly(page, c, handle, textChild)) {
+        if (await isExactly(page, c, handle)) {
           accepted.push(c);
           if (accepted.length > MAX_ALTERNATES) break outer;
         }
