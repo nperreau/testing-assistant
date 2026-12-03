@@ -31,8 +31,14 @@ export interface PromptInput {
   failed?: string[];
   lastError?: string;
   snapshot: string;
+  /** The step may use another language or wording than the page: say so right under the step. */
+  translate?: boolean;
   requireReason?: boolean;
 }
+
+export const TRANSLATE_NOTE =
+  "The step may name things in another language or with other words than the page. " +
+  "Find the element on the page that matches; to check a text, use the element's ref or the text exactly as the page shows it, not the step's words.";
 
 /** Everything about the situation, without the prompt variant's system text and settings. */
 export type PromptState = Omit<PromptInput, "system" | "requireReason">;
@@ -62,6 +68,7 @@ export function buildMessages(p: PromptInput): ChatMessage[] {
     `Last error: ${p.lastError ?? "none"}`,
     "",
     `Current step: ${p.stepText}`,
+    ...(p.translate ? [TRANSLATE_NOTE] : []),
     "Already done for this step:",
     p.done.length ? p.done.map((d) => `- ${d}`).join("\n") : "- nothing yet",
     ...(p.failed?.length ? ["Tried for this step and didn't work (don't repeat these):", ...p.failed.map((f) => `- ${f}`)] : []),

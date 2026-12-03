@@ -319,6 +319,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           failed: failed.map((f) => `${f.attempted} → ${f.error}`),
           lastError,
           snapshot: rendered.text,
+          translate: test.file.settings.translate,
         };
         const messages = buildMessages({ system, requireReason: opts.requireReason, ...input });
 

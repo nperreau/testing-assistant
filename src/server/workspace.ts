@@ -40,6 +40,8 @@ export interface TestDto {
   steps: string[];
   variables: VariableDto[];
   onStepFailure: "stop" | "continue";
+  /** The AI may match the steps' words to a page in another language (on by default). */
+  translate: boolean;
   /** Browser sign-in: the variables holding the user name and password. */
   httpAuth: HttpAuth | null;
   /** Settings the UI doesn't edit (setup, useState, saveState), kept as they are. */
@@ -73,6 +75,7 @@ export const SaveTestSchema = z.object({
     }),
   ),
   onStepFailure: z.enum(["stop", "continue"]),
+  translate: z.boolean().default(true),
   httpAuth: HttpAuthSchema.nullable().default(null),
 });
 export type SaveTest = z.infer<typeof SaveTestSchema>;
@@ -149,6 +152,7 @@ export class Workspace {
         return { name, secret, value: secret ? undefined : value, hasValue: value !== undefined && value !== "" };
       }),
       onStepFailure: (raw.settings as { onStepFailure?: "stop" | "continue" } | undefined)?.onStepFailure ?? "stop",
+      translate: (raw.settings as { translate?: unknown } | undefined)?.translate !== false,
       httpAuth: HttpAuthSchema.safeParse(raw.httpAuth).data ?? null,
       advanced: ["setup", "useState", "saveState"].filter((k) => raw[k] !== undefined),
       ...(raw.squash && typeof raw.squash === "object" ? { squash: raw.squash as SquashLink } : {}),
@@ -214,7 +218,11 @@ export class Workspace {
     if (t.variables.length) {
       out.variables = Object.fromEntries(t.variables.map((v) => [v.name, v.secret ? { from: "env", secret: true } : { from: "env" }]));
     }
-    if (t.onStepFailure !== "stop") out.settings = { onStepFailure: t.onStepFailure };
+    // Defaults are left out of the file.
+    const settings: Record<string, unknown> = {};
+    if (t.onStepFailure !== "stop") settings.onStepFailure = t.onStepFailure;
+    if (!t.translate) settings.translate = false;
+    if (Object.keys(settings).length) out.settings = settings;
     if (t.httpAuth) out.httpAuth = t.httpAuth;
     for (const k of ["setup", "useState", "saveState"]) if (raw[k] !== undefined) out[k] = raw[k];
     if (raw.squash !== undefined) out.squash = raw.squash;

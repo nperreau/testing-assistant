@@ -47,6 +47,7 @@ variables:
   PASSWORD: { from: env, secret: true }
 settings:
   onStepFailure: stop                     # stop (default) | continue
+  translate: true                         # true (default) | false
 saveState: .auth/user.json                # optional: save cookies/storage after the last step
 steps:
   - Go to /login
@@ -92,6 +93,7 @@ A request answering HTTP ≥ 400 stops the run. The trace records them under `pr
 | Setting         | Values                     | Default | Meaning                                                                 |
 |-----------------|----------------------------|---------|-------------------------------------------------------------------------|
 | `onStepFailure` | `stop` \| `continue`       | `stop`  | After a failed step: end the run, or keep exploring the next steps     |
+| `translate`     | `true` \| `false`          | `true`  | The steps may name things in another language or wording than the site; the model is told (under the current step) to match them to the page's own words and to check texts by ref or as the page shows them |
 
 Settings can also be overridden on the CLI (`--on-step-failure continue`). With `continue`, later steps run on whatever page the failed step left behind, so their results may be meaningless; the trace is marked `incomplete` either way.
 

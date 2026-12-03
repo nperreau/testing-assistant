@@ -18,6 +18,8 @@ export interface Draft {
   steps: string[];
   variables: DraftVariable[];
   onStepFailure: "stop" | "continue";
+  /** The AI may match the steps' words to a page in another language. */
+  translate: boolean;
   /** Browser sign-in: names of the variables holding the user name and password. */
   httpAuth: { username: string; password: string } | null;
 }
@@ -29,6 +31,7 @@ export function draftFromTest(t: TestDto): Draft {
     steps: t.steps.length ? t.steps : [""],
     variables: t.variables.map((v) => ({ name: v.name, secret: v.secret, stored: v.value, hasValue: v.hasValue })),
     onStepFailure: t.onStepFailure,
+    translate: t.translate,
     httpAuth: t.httpAuth,
   };
 }
@@ -40,6 +43,7 @@ export function draftToSave(d: Draft): SaveTest {
     steps: d.steps,
     variables: d.variables.map((v) => ({ name: v.name, secret: v.secret, value: v.edit })),
     onStepFailure: d.onStepFailure,
+    translate: d.translate,
     httpAuth: d.httpAuth,
   };
 }
@@ -299,6 +303,12 @@ export function Editor({ draft, onChange, dirty, saving, error, advanced, settin
             </div>
           </>
         )}
+
+        <h3>Language</h3>
+        <label className="check">
+          <input type="checkbox" checked={draft.translate} onChange={(e) => set({ translate: e.target.checked })} />
+          <span>Translate when needed: the steps may name things in another language than the site, the AI matches them to the words on the page</span>
+        </label>
 
         <h3>When a step fails</h3>
         <div className="segmented" role="radiogroup">

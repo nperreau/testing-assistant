@@ -148,6 +148,15 @@ describe("tests and settings", () => {
     expect(readFileSync(join(wsDir, "my-flow.yaml"), "utf8")).not.toContain("9999");
     expect(readFileSync(join(wsDir, ".env"), "utf8")).toContain("PIN=9999-secret");
 
+    // Translating is on by default and then left out of the file; turned off, it is written.
+    expect(ok.data.translate).toBe(true);
+    expect(readFileSync(join(wsDir, "my-flow.yaml"), "utf8")).not.toContain("translate");
+    const off = await api("PUT", `tests/${id}`, { ...ok.data, variables: [{ name: "USER", secret: false }, { name: "PIN", secret: true }], translate: false });
+    expect(off.status).toBe(200);
+    expect(off.data.translate).toBe(false);
+    expect(readFileSync(join(wsDir, "my-flow.yaml"), "utf8")).toMatch(/onStepFailure: continue\n\s+translate: false/);
+    expect((await api("GET", `tests/${id}`)).data.translate).toBe(false);
+
     expect((await api("DELETE", `tests/${id}`)).status).toBe(200);
     expect((await api("GET", `tests/${id}`)).status).toBe(404);
   });

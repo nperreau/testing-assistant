@@ -60,7 +60,16 @@ export const TestFileSchema = z.object({
       }),
     )
     .default({}),
-  settings: z.object({ onStepFailure: OnStepFailure.default("stop") }).prefault({}),
+  settings: z
+    .object({
+      onStepFailure: OnStepFailure.default("stop"),
+      /**
+       * The steps may name things in another language or wording than the site ("Ouvrir Formulation"
+       * for a tile "OPEN FORMULATION"): the model is told to match them to the page's own words.
+       */
+      translate: z.boolean().default(true),
+    })
+    .prefault({}),
   saveState: z.string().optional(),
   useState: z.string().optional(),
   /**

@@ -80,6 +80,7 @@ describe("applyDraft", () => {
     steps: ["Go to /login"],
     variables: [{ name: "EMAIL", secret: false, hasValue: true, stored: "a@x.com" }],
     onStepFailure: "stop",
+    translate: true,
     httpAuth: null,
   };
   const draft = {

@@ -117,6 +117,7 @@ textarea { resize: none; width: 100%; overflow: hidden; field-sizing: content; m
 .link { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
 .link:hover { text-decoration: underline; }
 .check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+.check input[type=checkbox] { flex: none; }
 .field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; flex: 1; }
 .field > span { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
 .field.narrow { flex: 0 1 150px; }
