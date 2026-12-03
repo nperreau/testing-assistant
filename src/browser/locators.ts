@@ -108,10 +108,25 @@ function containerCandidates(node: SnapNode): Locator[] {
   return out;
 }
 
-async function isExactly(page: Page, loc: Locator, handle: ElementHandle<Element>): Promise<boolean> {
+/**
+ * The locator matches exactly one element, and it is the target. With `textChild`, an element
+ * inside the target that holds all of the target's visible text counts too: a wrapper like
+ * `<div onclick><i class="icon"></i><div>OPEN FORMULATION</div></div>` is found by its text on
+ * the inner div, and clicking or checking that div is clicking or checking the wrapper.
+ */
+async function isExactly(page: Page, loc: Locator, handle: ElementHandle<Element>, textChild = false): Promise<boolean> {
   const pw = toPlaywright(page, loc);
   if ((await pw.count()) !== 1) return false;
-  return pw.evaluate((el, target) => el === target, handle);
+  return pw.evaluate(
+    (el, [target, textChild]) => {
+      if (el === target) return true;
+      if (!textChild || !target.contains(el)) return false;
+      const visible = (e: Element) => ((e as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim();
+      const text = visible(target);
+      return text !== "" && visible(el) === text;
+    },
+    [handle, textChild] as const,
+  );
 }
 
 /**
@@ -139,10 +154,12 @@ export async function synthesizeTarget(
   }
   const [{ role, name }, info] = await Promise.all([roleAndName(page, ref), domInfo(handle, opts.testIdAttribute)]);
   const base = baseCandidates(info, role ?? node.role, name ?? node.name, opts.forAssertion);
+  // A plain wrapper (no role worth a locator) may be found through the child that holds its text.
+  const textChild = NO_ROLE_LOCATOR.has(role ?? node.role);
 
   const accepted: Locator[] = [];
   for (const c of base) {
-    if (await isExactly(page, c, handle)) accepted.push(c);
+    if (await isExactly(page, c, handle, textChild)) accepted.push(c);
     if (accepted.length > MAX_ALTERNATES) break;
   }
 
@@ -154,7 +171,7 @@ export async function synthesizeTarget(
       if ((await toPlaywright(page, container).count()) !== 1) continue;
       for (const i of inner) {
         const c: Locator = { kind: "within", container, inner: i };
-        if (await isExactly(page, c, handle)) {
+        if (await isExactly(page, c, handle, textChild)) {
           accepted.push(c);
           if (accepted.length > MAX_ALTERNATES) break outer;
         }

@@ -17,6 +17,7 @@ import { loadConfig } from "../src/config.ts";
 import { ScriptedModel } from "../src/llm/backends/scripted.ts";
 import { loadTest, type LoadOptions } from "../src/testfile.ts";
 import { TraceSchema, type Trace } from "../src/trace/trace.schema.ts";
+import { toPlaywright } from "../src/trace/locator.ts";
 
 const CASES = join(import.meta.dirname, "..", "bench", "cases");
 const channel = loadConfig().browser.channel;
@@ -480,6 +481,35 @@ describe("aria-ref selector (not in Playwright's typed API)", () => {
       await expect(
         synthesizeTarget(page, node!.ref!, node!, handle!, redactor, { testIdAttribute: "data-testid" }),
       ).rejects.toThrow(/inert or hidden.*behind an open dialog/);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("a clickable tile whose text is in a child element gets a locator (Opcenter launch pad)", async () => {
+    const { browser } = await launchBrowser({ channel });
+    try {
+      const page = await browser.newPage();
+      const tile = (title: string, sub: string) => `<li><div class="widget" style="cursor:pointer" onclick="window.clicked='${title}'">
+          <div class="icon" style="cursor:pointer" onclick=""></div>
+          <div class="content"><div class="title">${title}</div><div class="sub" style="display:none">${sub}</div></div>
+        </div></li>`;
+      await page.setContent(`<ul>${tile("OPEN SPECIFICATION", "Filter on Specifications")}${tile("OPEN FORMULATION", "Filter on Formulations")}</ul>`);
+      const redactor = new Redactor();
+      for (const forAssertion of [false, true]) {
+        // A fresh snapshot each time, like a new turn: building a locator invalidates older refs.
+        const snap = await takeSnapshot(page, redactor);
+        const node = [...snap.byRef.values()].find((n) => n.value === "OPEN SPECIFICATION" || n.name === "OPEN SPECIFICATION");
+        expect(node, renderSnapshot(snap, { compact: false, maxTokens: 10_000 })).toBeDefined();
+        expect(node!.role).toBe("generic");
+        const handle = await refLocator(page, node!.ref!).elementHandle();
+        const target = await synthesizeTarget(page, node!.ref!, node!, handle!, redactor, { testIdAttribute: "data-testid", forAssertion });
+        expect(target.locator).toEqual({ kind: "text", text: "OPEN SPECIFICATION", exact: true });
+        expect(target.fragile).toBe(false);
+      }
+      // Clicking through it is clicking the tile.
+      await toPlaywright(page, { kind: "text", text: "OPEN SPECIFICATION", exact: true }).click();
+      expect(await page.evaluate(() => (window as unknown as { clicked?: string }).clicked)).toBe("OPEN SPECIFICATION");
     } finally {
       await browser.close();
     }
