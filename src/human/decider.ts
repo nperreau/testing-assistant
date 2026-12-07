@@ -9,9 +9,8 @@
 import type { Page } from "playwright";
 import { z } from "zod";
 import { DecisionSchema, type Decision } from "../agent/actions.schema.ts";
-import { DecideError, type Decided, type Decider, type DeciderHooks, type Situation } from "../agent/decider.ts";
+import { DecideError, type Decided, type Decider, type DeciderHooks, type EarlierStep, type Recorded, type Situation } from "../agent/decider.ts";
 import type { Snapshot } from "../browser/snapshot.ts";
-import type { TraceAction } from "../trace/trace.schema.ts";
 import { choicesFor, type ElementChoices } from "./choices.ts";
 import { tagRefs } from "./tags.ts";
 
@@ -29,6 +28,8 @@ export interface HumanTurn {
   done: string[];
   /** The last action recorded in this step, as recorded (with its locator), and whether that locator is fragile. */
   lastRecorded?: { summary: string; fragile: boolean };
+  /** The steps before this one that recorded actions, with them (the person may remove some). */
+  earlier: EarlierStep[];
   /** Attempts in this step that didn't work, with why. */
   failed: string[];
   /** Why the last attempt didn't work: the harness's rejection, or a problem with the answer itself. */
@@ -46,11 +47,15 @@ export interface CaptureTools {
   /** The page changed (a menu opened, new content came in): see it again and mark its elements. */
   refresh(): Promise<void>;
   /**
-   * Takes the action at `index` (0-based, in `HumanTurn.done`) out of the step's recording. Returns
-   * the turn's recorded list as it is now, or undefined when there is no such action.
+   * Takes the action at `index` (0-based) out of what step `stepId` recorded: this step (as in
+   * `HumanTurn.done`) or an earlier one (`HumanTurn.earlier`). Returns what is recorded now, or
+   * undefined when there is no such action.
    */
-  remove(index: number): Pick<HumanTurn, "done" | "lastRecorded"> | undefined;
+  remove(stepId: string, index: number): TurnRecorded | undefined;
 }
+
+/** What a turn shows of the recording, which removing an action changes. */
+export type TurnRecorded = Pick<HumanTurn, "done" | "lastRecorded" | "earlier">;
 
 export interface CaptureChannel {
   /**
@@ -85,7 +90,7 @@ export class HumanDecider implements Decider {
     await tagRefs(s.page, snap);
     const st = s.state;
     // What the step has recorded: the person may remove some of it while deciding.
-    let recorded = recordedOf(st.done, s.actions);
+    let recorded = recordedOf({ done: st.done, actions: [...s.actions], earlier: [...s.earlier] });
 
     const tools: CaptureTools = {
       page: s.page,
@@ -98,10 +103,10 @@ export class HumanDecider implements Decider {
         refreshed = true;
         await tagRefs(s.page, snap);
       },
-      remove: (index) => {
-        const now = hooks.removeAction(index);
+      remove: (stepId, index) => {
+        const now = hooks.removeAction(stepId, index);
         if (!now) return undefined;
-        recorded = recordedOf(now.done, now.actions);
+        recorded = recordedOf(now);
         return recorded;
       },
     };
@@ -141,12 +146,12 @@ export class HumanDecider implements Decider {
   }
 }
 
-/** The turn's view of what the step has recorded: one line each, and the last one as recorded. */
-function recordedOf(done: string[], actions: readonly TraceAction[]): Pick<HumanTurn, "done" | "lastRecorded"> {
+/** The turn's view of what is recorded: this step's actions (the last one as recorded), and the earlier steps'. */
+function recordedOf({ done, actions, earlier }: Recorded): TurnRecorded {
   const last = actions.at(-1);
   return last && done.length
-    ? { done, lastRecorded: { summary: done.at(-1)!, fragile: "target" in last && !!last.target?.fragile } }
-    : { done };
+    ? { done, lastRecorded: { summary: done.at(-1)!, fragile: "target" in last && !!last.target?.fragile }, earlier }
+    : { done, earlier };
 }
 
 /** Rejects as soon as `signal` aborts, whatever the promise does. */

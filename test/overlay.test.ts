@@ -227,10 +227,10 @@ describe("capture overlay", () => {
     expect(outside.every(Boolean)).toBe(true);
   });
 
-  test("recorded actions can be removed from the step; later ones keep ids of their own", async () => {
+  test("recorded actions can be removed, from this step or an earlier one; later ones keep ids of their own", async () => {
     const shown = (page: Page) => state(page).then((s) => s.text);
-    const removeAt = async (page: Page, index: number) => {
-      await clickOverlay(page, `[data-act="remove"][data-index="${index}"]`);
+    const removeAt = async (page: Page, stepId: string, index: number) => {
+      await clickOverlay(page, `[data-act="remove"][data-step="${stepId}"][data-index="${index}"]`);
       await page.waitForFunction(
         () => (window as unknown as { __explorerOverlay: { state(): OverlayState } }).__explorerOverlay.state().message.startsWith("Removed"),
         null,
@@ -238,9 +238,11 @@ describe("capture overlay", () => {
       );
     };
     const r = await run(join(CASES, "login.yaml"), {
-      s1: [goTo("/login"), done],
+      // Twice: the second one is removed from step 3.
+      s1: [goTo("/login"), goTo("/login"), done],
       s2: [
-        async (page) => {
+        async (page, turn) => {
+          expect(turn.earlier).toEqual([{ stepId: "s1", number: 1, text: "Go to /login", done: [expect.stringContaining("/login"), expect.stringContaining("/login")] }]);
           // A wrong value first: removed below.
           await pick(page, page.getByLabel("Email"));
           await retype(page, "wrong@example.com");
@@ -254,7 +256,7 @@ describe("capture overlay", () => {
         async (page, turn) => {
           expect(turn.done).toHaveLength(2);
           expect(turn.done[0]).toContain("wrong@example.com");
-          await removeAt(page, 0);
+          await removeAt(page, "s2", 0);
           // The list (before the note that says what was removed) has only the right value left.
           const list = (await shown(page)).split("Removed “")[0]!;
           expect(list).not.toContain("wrong@example.com");
@@ -281,27 +283,39 @@ describe("capture overlay", () => {
           await page.keyboard.press("Enter");
         },
         async (page, turn) => {
-          // Removing the only action: back to nothing recorded.
+          // An earlier step's action: listed once "Earlier steps" is open.
+          expect(turn.earlier.map((st) => [st.stepId, st.done.length])).toEqual([["s1", 2], ["s2", 3]]);
+          expect(await shown(page)).toContain("Earlier steps: 5 actions");
+          await clickOverlay(page, '[data-act="earlier"]');
+          expect(await shown(page)).toContain("Step 1 Go to /login");
+          await removeAt(page, "s1", 1);
+          expect(await shown(page)).toContain("Earlier steps: 4 actions");
+          expect((await state(page)).message).toContain("from step 1");
+          // Removing this step's only action: back to nothing recorded.
           expect(turn.lastRecorded).toBeDefined();
-          await removeAt(page, 0);
+          await removeAt(page, "s3", 0);
           expect(await shown(page)).toContain("Nothing recorded in this step yet");
           await pick(page, page.getByRole("heading", { name: "Welcome" }));
           await clickOverlay(page, '[data-choice="1"]');
           await clickOverlay(page, '[data-act="ok"]');
         },
-        done,
+        async (page, turn) => {
+          expect(turn.earlier.map((st) => [st.stepId, st.done.length])).toEqual([["s1", 1], ["s2", 3]]);
+          await done(page, turn);
+        },
       ],
     });
     expect(r.trace.status).toBe("complete");
     expect(r.trace.replay).toEqual({ passed: true });
-    const [, s2, s3] = r.trace.steps;
+    const [s1, s2, s3] = r.trace.steps;
+    expect(s1!.actions.map((a) => a.id)).toEqual(["s1.a1"]);
     expect(s2!.actions.map((a) => a.type)).toEqual(["fill", "fill", "click"]);
     expect(s2!.actions.map((a) => a.id)).toEqual(["s2.a2", "s2.a3", "s2.a4"]);
     expect(s2!.actions[0]).toMatchObject({ value: "{{EMAIL}}" });
     expect(s3!.actions.map((a) => a.id)).toEqual(["s3.a2"]);
     expect(s3!.actions[0]).toMatchObject({ type: "assert", kind: "visible" });
     const removed = r.events.filter((e) => e.type === "action-removed");
-    expect(removed.map((e) => e.actionId)).toEqual(["s2.a1", "s3.a1"]);
+    expect(removed.map((e) => [e.stepId, e.actionId])).toEqual([["s2", "s2.a1"], ["s1", "s1.a2"], ["s3", "s3.a1"]]);
     expect(r.stats.actions).toBe(5);
   });
 

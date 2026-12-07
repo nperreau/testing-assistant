@@ -738,7 +738,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
           <div key={i} className="note muted">
             <span>✕</span>
             <div>
-              Removed from the test: <code>{e.summary}</code>
+              Removed from step {e.stepId.slice(1)}: <code>{e.summary}</code>
             </div>
           </div>,
         );

@@ -26,7 +26,7 @@ import { toCode } from "../trace/locator.ts";
 import { replay } from "../trace/replay.ts";
 import type { Observed, Step, SuggestedAssertion, Target, Trace, TraceAction } from "../trace/trace.schema.ts";
 import type { ActingDecision } from "./actions.schema.ts";
-import { DecideError, type Decider, type DeciderHooks } from "./decider.ts";
+import { DecideError, type Decider, type DeciderHooks, type EarlierStep, type Recorded } from "./decider.ts";
 import type { PromptState } from "./prompt.ts";
 
 export const TOOL_VERSION = "0.1.0";
@@ -350,23 +350,41 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         };
         const decisionIndex = stats.decisions;
         stats.decisions++;
+        const earlier = (): EarlierStep[] =>
+          trace.steps
+            .slice(0, trace.steps.indexOf(step))
+            .flatMap((s, i) => (s.actions.length ? [{ stepId: s.id, number: i + 1, text: s.text, done: s.actions.map(summarize) }] : []));
+        const recorded = (): Recorded => ({ done: [...done], actions: [...step.actions], earlier: earlier() });
         const hooks: DeciderHooks = {
           emit,
           activity,
           log: (entry) => log.write({ ts: new Date().toISOString(), runId, stepId: step.id, turn, ...entry }),
           modelCall,
           snapshot: () => takeSnapshot(page, redactor),
-          removeAction: (index) => {
-            const [removed] = step.actions.splice(index, 1);
+          removeAction: (stepId, index) => {
+            const n = trace.steps.findIndex((s) => s.id === stepId);
+            const from = trace.steps[n];
+            // This step or one before it: later ones haven't run.
+            if (!from || n > trace.steps.indexOf(step)) return undefined;
+            const [removed] = from.actions.splice(index, 1);
             if (!removed) return undefined;
-            const [summary] = done.splice(index, 1);
+            const summary = summarize(removed);
             stats.actions--;
             if ("target" in removed && removed.target?.fragile) stats.fragileLocators--;
-            // "You just did exactly this" was about the removed action: doing it again is fine.
-            last = undefined;
-            limit++;
-            emit({ type: "action-removed", stepId: step.id, actionId: removed.id, summary: summary ?? summarize(removed) });
-            return { done: [...done], actions: [...step.actions] };
+            if (from === step) {
+              done.splice(index, 1);
+              // "You just did exactly this" was about the removed action: doing it again is fine.
+              last = undefined;
+              limit++;
+            }
+            emit({ type: "action-removed", stepId, actionId: removed.id, summary });
+            if (from !== step && from.status === "passed" && !from.actions.length) {
+              emit({
+                type: "warning",
+                message: `Step ${n + 1} has no recorded actions left, so the test won't check it. If it should be, record it again in a later step, or rerun the test.`,
+              });
+            }
+            return recorded();
           },
         };
         let decision;
@@ -374,7 +392,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         let decidedOn = snap;
         try {
           const res = await decider.decide(
-            { stepId: step.id, stepText: step.text, turn, decision: decisionIndex, state: input, actions: [...step.actions], snapshot: snap, page, signal: opts.signal },
+            { stepId: step.id, stepText: step.text, turn, decision: decisionIndex, state: input, actions: [...step.actions], earlier: earlier(), snapshot: snap, page, signal: opts.signal },
             hooks,
           );
           decision = res.decision;

@@ -38,6 +38,8 @@
   let vfocus = null; // the popup part that looks focused ("ok", "cancel", "choice:1", "checked"), the real focus staying in the page
   let removing = false; // a recorded action is being removed: the list is about to change
   let listScroll = null; // where the recorded list was scrolled, to keep it there after a removal
+  let showEarlier = false; // the earlier steps' actions are listed (to remove some)
+  let earlierScroll = 0; // where that list was scrolled
 
   // ---------- DOM ----------
   const host = document.createElement("explorer-capture");
@@ -55,13 +57,18 @@
     .bar .step b { color: #9cdcfe; }
     .bar .last { color: #b5bcc4; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bar .done { list-style: none; margin: 4px 0 0; padding: 0; max-height: 8.6em; overflow-y: auto; color: #b5bcc4; font-size: 12px; }
-    .bar .done li { display: flex; align-items: baseline; gap: 4px; }
-    .bar .done .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bar .done li:last-child { color: #f0f3f6; }
-    .bar .done button.rm { flex: none; padding: 0 6px; font-size: 11px; line-height: 16px; background: transparent; border-color: transparent; color: #8b949e; }
-    .bar .done li:hover button.rm { border-color: #484f58; color: #f0f3f6; }
-    .bar .done button.rm:hover { background: #5a1e1e; border-color: #ff8a80; }
-    .bar .done .n { display: inline-block; min-width: 22px; color: #8b949e; }
+    .bar li.act { display: flex; align-items: baseline; gap: 4px; }
+    .bar .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar button.rm { flex: none; padding: 0 6px; font-size: 11px; line-height: 16px; background: transparent; border-color: transparent; color: #8b949e; }
+    .bar li.act:hover button.rm { border-color: #484f58; color: #f0f3f6; }
+    .bar button.rm:hover { background: #5a1e1e; border-color: #ff8a80; }
+    .bar .n { display: inline-block; min-width: 22px; color: #8b949e; }
+    .bar button.toggle { background: transparent; border: none; padding: 0; color: #8b949e; font-size: 12px; margin-bottom: 2px; }
+    .bar button.toggle:hover { color: #f0f3f6; background: transparent; }
+    .bar .prev { margin: 0 0 6px; padding: 0 0 6px; max-height: 10em; overflow-y: auto; color: #8b949e; font-size: 12px; border-bottom: 1px solid #30363d; }
+    .bar .prev .head { color: #b5bcc4; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .prev ol { list-style: none; margin: 0; padding: 0; }
     .bar .warn { color: #ffcc66; }
     .bar .error { color: #ff8a80; margin-top: 4px; }
     .bar .note { color: #ffcc66; margin-top: 4px; }
@@ -183,28 +190,58 @@
     const typed = root.querySelector('[data-act="prompt-input"]');
     if (prompt && typed) prompt.value = typed.value;
     bar.className = `bar${barAtBottom ? " bottom" : ""}`;
+    const shownPrev = bar.querySelector(".prev");
+    if (shownPrev) earlierScroll = shownPrev.scrollTop;
     bar.replaceChildren();
     if (!turn) return;
-    fill(bar, 
+    /** One action recorded in step `stepId`, with its ✕. */
+    const item = (d, i, stepId, extra) =>
+      h(
+        "li",
+        { class: "act" },
+        h("span", { class: "n" }, `${i + 1}.`),
+        h("span", { class: "what", title: d }, d, extra),
+        sent
+          ? null
+          : h("button", { class: "rm", "data-act": "remove", "data-step": stepId, "data-index": String(i), title: "Remove this action from the test", "aria-label": `Remove action ${i + 1}` }, "✕"),
+      );
+    const earlier = turn.earlier || [];
+    const earlierCount = earlier.reduce((n, st) => n + st.done.length, 0);
+    fill(bar,
+      earlierCount
+        ? h(
+            "button",
+            { class: "toggle", "data-act": "earlier", "aria-expanded": String(showEarlier) },
+            `${showEarlier ? "▾" : "▸"} Earlier steps: ${earlierCount} action${earlierCount === 1 ? "" : "s"}`,
+          )
+        : null,
+      earlierCount && showEarlier
+        ? h(
+            "div",
+            { class: "prev", "aria-label": "Recorded in earlier steps" },
+            earlier.map((st) =>
+              h(
+                "div",
+                {},
+                h("div", { class: "head", title: st.text }, h("b", {}, `Step ${st.number}`), " ", st.text),
+                h("ol", {}, st.done.map((d, i) => item(d, i, st.stepId))),
+              ),
+            ),
+          )
+        : null,
       h("div", { class: "step" }, h("b", {}, `Step ${turn.stepNumber} of ${turn.stepCount}`), " ", turn.stepText),
       turn.done.length
         ? h(
             "ol",
             { class: "done", "aria-label": "Recorded in this step" },
             turn.done.map((d, i) =>
-              h(
-                "li",
-                {},
-                h("span", { class: "n" }, `${i + 1}.`),
-                h(
-                  "span",
-                  { class: "what", title: d },
-                  d,
-                  i === turn.done.length - 1 && turn.lastRecorded && turn.lastRecorded.fragile
-                    ? h("span", { class: "warn" }, "  ⚠ fragile locator: pick a more specific element if you can")
-                    : null,
-                ),
-                sent ? null : h("button", { class: "rm", "data-act": "remove", "data-index": String(i), title: "Remove this action from the test", "aria-label": `Remove action ${i + 1}` }, "✕"),
+              item(
+                d,
+                i,
+                turn.stepId,
+                i === turn.done.length - 1 && turn.lastRecorded && turn.lastRecorded.fragile
+                  ? h("span", { class: "warn" }, "  ⚠ fragile locator: pick a more specific element if you can")
+                  : null,
               ),
             ),
           )
@@ -216,6 +253,8 @@
     const list = bar.querySelector(".done");
     if (list) list.scrollTop = listScroll ?? list.scrollHeight;
     listScroll = null;
+    const prev = bar.querySelector(".prev");
+    if (prev) prev.scrollTop = earlierScroll;
     if (sent) {
       fill(bar, h("div", { class: "hint" }, "Recording…"));
       return;
@@ -439,19 +478,25 @@
     draw();
   };
 
-  /** Takes recorded action `index` out of the step. The page keeps what it did. */
-  const removeAction = async (index) => {
-    if (removing || !turn || !turn.done[index]) return;
+  /** Takes action `index` recorded in step `stepId` (this one or an earlier one) out of the test. The page keeps what it did. */
+  const removeAction = async (stepId, index) => {
+    if (removing || !turn) return;
+    const from = stepId === turn.stepId ? { number: turn.stepNumber, done: turn.done } : (turn.earlier || []).find((st) => st.stepId === stepId);
+    const what = from && from.done[index];
+    if (!what) return;
     removing = true;
-    const what = turn.done[index];
     const list = bar.querySelector(".done");
     try {
-      const now = await send({ type: "remove", index });
+      const now = await send({ type: "remove", stepId, index });
       if (!turn || sent) return;
       if (now) {
         turn.done = now.done;
         turn.lastRecorded = now.lastRecorded;
-        message = `Removed “${what}” from the test. The page still shows what it did.`;
+        turn.earlier = now.earlier;
+        message =
+          stepId === turn.stepId
+            ? `Removed “${what}” from the test. The page still shows what it did.`
+            : `Removed “${what}” from step ${from.number}. The page still shows what it did; the replay won't do it.`;
       } else message = "That action couldn't be removed.";
       listScroll = list ? list.scrollTop : null;
       drawBar();
@@ -520,7 +565,12 @@
       markFocus();
       return;
     }
-    if (act === "remove") removeAction(Number(attr("data-index")));
+    if (act === "remove") removeAction(attr("data-step"), Number(attr("data-index")));
+    else if (act === "earlier") {
+      showEarlier = !showEarlier;
+      earlierScroll = 0;
+      drawBar();
+    }
     else if (act === "done") answer({ action: "done" });
     else if (act === "goto" || act === "press" || act === "url" || act === "fail") startPrompt(act);
     else if (act === "prompt-ok") confirmPrompt();
