@@ -11,13 +11,14 @@ import { join } from "node:path";
 import { AiDecider } from "../agent/ai-decider.ts";
 import type { Decider } from "../agent/decider.ts";
 import { explore, type ExploreEvent } from "../agent/explore.ts";
+import { resumableSteps, type ResumableStep } from "../agent/resume.ts";
 import { SetupError } from "../browser/perform.ts";
 import { HumanDecider, type CaptureChannel } from "../human/decider.ts";
 import { OverlayChannel } from "../human/overlay.ts";
 import { ProviderError } from "../llm/backends/openai-compatible.ts";
 import { loadTest, TestFileError } from "../testfile.ts";
 import { modelFor, type ModelChoice, type SettingsStore } from "./settings.ts";
-import type { RunMeta, Workspace } from "./workspace.ts";
+import { ValidationError, type RunMeta, type Workspace } from "./workspace.ts";
 
 /** Who decides a run's actions: a model (by profile), or the person, in the browser. */
 export type RunChoice = ModelChoice | { decider: "human" };
@@ -66,15 +67,39 @@ export class RunManager {
   }
 
   /**
-   * `stepByStep` pauses after each step until `continue` is called. A human run always shows the
-   * browser: that's where the person picks.
+   * How far a run that didn't complete can be resumed: the steps it passed that the test still
+   * starts with (see `resumableSteps`). `steps` 0: nothing to resume; equal to `total`: every
+   * step passed already, so there is nothing left to explore either.
    */
-  start(testId: string, choice: RunChoice, headed: boolean, stepByStep = false): RunMeta {
+  resumable(testId: string, runId: string): { steps: number; total: number } {
+    const test = loadTest(this.ws.testPath(testId));
+    return { steps: this.resumeSteps(testId, runId, test.steps).length, total: test.steps.length };
+  }
+
+  private resumeSteps(testId: string, runId: string, steps: { id: string; text: string }[]): ResumableStep[] {
+    const meta = this.ws.runs(testId).find((r) => r.runId === runId);
+    if (!meta || meta.status === "running" || meta.status === "complete") return [];
+    return resumableSteps(this.events(testId, runId) as ExploreEvent[], steps);
+  }
+
+  /**
+   * `stepByStep` pauses after each step until `continue` is called. A human run always shows the
+   * browser: that's where the person picks. `resumeFrom`, a run of this test that didn't complete:
+   * the steps it passed are replayed as recorded, and the rest explored.
+   */
+  start(testId: string, choice: RunChoice, headed: boolean, stepByStep = false, resumeFrom?: string): RunMeta {
     if (this.current) throw new Busy(`a run is already going (${this.current.testName}); stop it first`);
     const s = this.settings.get();
     const testPath = this.ws.testPath(testId);
     this.ws.loadEnv();
     const test = loadTest(testPath);
+    let resume: { runId: string; steps: ResumableStep[] } | undefined;
+    if (resumeFrom) {
+      const steps = this.resumeSteps(testId, resumeFrom, test.steps);
+      if (!steps.length) throw new ValidationError("that run has no passed steps the test still starts with: nothing to resume");
+      if (steps.length === test.steps.length) throw new ValidationError("every step passed in that run: run the test again instead");
+      resume = { runId: resumeFrom, steps };
+    }
     const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
     const dir = this.ws.runDir(testId, runId);
     mkdirSync(join(dir, "shots"), { recursive: true });
@@ -109,6 +134,7 @@ export class RunManager {
       ...(reasoning ? { reasoning } : {}),
       ...(resolved ? { profile: resolved } : {}),
       ...(stepByStep ? { stepByStep: true as const } : {}),
+      ...(resume ? { resumedFrom: { runId: resume.runId, steps: resume.steps.length } } : {}),
     };
     const run: ActiveRun = {
       meta,
@@ -158,6 +184,7 @@ export class RunManager {
           runsDir: this.ws.runsDir(testId),
           onEvent: push,
           pauseAfterStep: stepByStep ? () => this.pause(run) : undefined,
+          resume,
         });
         writeFileSync(join(dir, "trace.json"), JSON.stringify(result.trace, null, 2) + "\n");
         meta.stepsPassed = result.trace.steps.filter((x) => x.status === "passed").length;

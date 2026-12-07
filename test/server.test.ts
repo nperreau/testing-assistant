@@ -3,7 +3,7 @@
  * the scripted model streamed over SSE (no LLM needed).
  */
 import { request } from "node:http";
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Locator } from "playwright";
@@ -356,6 +356,74 @@ describe("a run", () => {
     const trace = (await api("GET", `tests/login/runs/${data.runId}/trace`)).data;
     expect(trace.steps.map((s: { status: string }) => s.status)).toEqual(["passed", "not-run", "not-run"]);
   });
+
+  test("resume: the steps an unfinished run passed are replayed as recorded, the rest explored", async () => {
+    const decisions = join(wsDir, "..", "login.decisions.json");
+    // A run stopped after step 1.
+    const first = (await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, stepByStep: true })).data;
+    const seen = collect(first.runId);
+    await seen.until((es) => es.some((e) => e.type === "paused"));
+    await api("POST", `tests/login/runs/${first.runId}/stop`);
+    await runs.idle();
+    expect((await api("GET", `tests/login/runs/${first.runId}/resumable`)).data).toEqual({ steps: 1, total: 3 });
+
+    const { status, data } = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, resumeFrom: first.runId });
+    expect(status).toBe(201);
+    expect(data.resumedFrom).toEqual({ runId: first.runId, steps: 1 });
+    const again = collect(data.runId);
+    await runs.idle();
+    const events = again.events;
+    expect(events.find((e) => e.type === "run-started")).toMatchObject({ resumedFrom: { runId: first.runId, steps: 1 } });
+    // Step 1: replayed, never asked of the model.
+    const s1 = events.filter((e) => e.type === "action" && e.stepId === "s1");
+    expect(s1).toHaveLength(1);
+    expect(s1[0]).toMatchObject({ replayed: true, trace: { type: "goto", url: "/login" } });
+    expect(s1[0]!.decision).toBeUndefined();
+    expect(s1[0]!.screenshot).toMatch(/\.jpg$/);
+    expect(events.some((e) => (e.type === "deciding" || e.type === "decided") && e.stepId === "s1")).toBe(false);
+    // Steps 2 and 3 explored as usual, and the whole test replays on its own.
+    expect(events.filter((e) => e.type === "action" && e.stepId !== "s1" && !e.replayed)).toHaveLength(4);
+    expect(events.at(-1)).toMatchObject({ type: "run-closed", meta: { status: "complete", stepsPassed: 3, resumedFrom: { steps: 1 } } });
+    const trace = (await api("GET", `tests/login/runs/${data.runId}/trace`)).data;
+    expect(trace).toMatchObject({ status: "complete", replay: { passed: true } });
+    expect(trace.steps[0].actions).toHaveLength(1);
+
+    // A complete run has nothing to resume.
+    expect((await api("GET", `tests/login/runs/${data.runId}/resumable`)).data.steps).toBe(0);
+    expect((await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, resumeFrom: data.runId })).status).toBe(400);
+  });
+
+  test("resume: a recorded action that no longer works fails its step", async () => {
+    const decisions = join(wsDir, "..", "login.decisions.json");
+    // An earlier run whose step 1 clicked a button the site doesn't have (any more).
+    const runId = "2000-01-01T00-00-00-000Z-abcdef";
+    const dir = join(wsDir, ".runs", "login", runId);
+    mkdirSync(dir, { recursive: true });
+    const ts = new Date().toISOString();
+    writeFileSync(
+      join(dir, "meta.json"),
+      JSON.stringify({ runId, testId: "login", testName: "Login", model: "x", startedAt: "2000-01-01T00:00:00.000Z", status: "stopped" }),
+    );
+    const gone = { locator: { kind: "role", role: "button", name: "No such button" }, alternates: [], fragile: false };
+    const recorded = [
+      { type: "step-started", stepId: "s1", text: "Go to /login", ts },
+      { type: "action", stepId: "s1", actionId: "s1.a1", summary: "goto /login", fragile: false, decision: 0, trace: { id: "s1.a1", type: "goto", url: "/login" }, ts },
+      { type: "action", stepId: "s1", actionId: "s1.a2", summary: "click", fragile: false, decision: 1, trace: { id: "s1.a2", type: "click", target: gone }, ts },
+      { type: "step-finished", stepId: "s1", status: "passed", ts },
+    ];
+    writeFileSync(join(dir, "events.jsonl"), recorded.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    expect((await api("GET", `tests/login/runs/${runId}/resumable`)).data).toEqual({ steps: 1, total: 3 });
+
+    const { data } = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, resumeFrom: runId });
+    const seen = collect(data.runId);
+    await runs.idle();
+    const failed = seen.events.find((e) => e.type === "step-finished")!;
+    expect(failed).toMatchObject({ stepId: "s1", status: "failed" });
+    expect(failed.failure).toContain("no longer works");
+    // The test stops at a failed step: nothing else is explored.
+    expect(seen.events.some((e) => e.type === "step-started" && e.stepId === "s2")).toBe(false);
+    expect(seen.events.at(-1)).toMatchObject({ type: "run-closed", meta: { status: "incomplete", stepsPassed: 0 } });
+  }, 30_000);
 
   test("Continue on a run that isn't paused does nothing", async () => {
     expect((await api("POST", "tests/login/runs/nope/continue", {})).data.continued).toBe(false);

@@ -693,7 +693,7 @@ describe("explorer with a decider that is not a model", () => {
     expect(lines).toHaveLength(8);
     const actions = r.events.filter((e): e is Extract<ExploreEvent, { type: "action" }> => e.type === "action");
     for (const a of actions) {
-      expect(JSON.parse(lines[a.decision]!).decision).toMatchObject({ action: a.trace.type });
+      expect(JSON.parse(lines[a.decision!]!).decision).toMatchObject({ action: a.trace.type });
     }
     // Model-only events never come from a decider that doesn't emit them.
     expect(r.events.some((e) => e.type === "deciding" || e.type === "decided" || e.type === "thinking")).toBe(false);

@@ -42,6 +42,8 @@ export interface RunOptions {
   headed: boolean;
   /** Pause after each step until Continue is pressed. */
   stepByStep?: boolean;
+  /** A run of this test that didn't complete: replay the steps it passed, then explore the rest. */
+  resumeFrom?: string;
 }
 
 const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="ui-token"]')?.content ?? "";
@@ -118,6 +120,8 @@ export const api = {
   runs: (testId: string) => call<RunMeta[]>("GET", `tests/${t(testId)}/runs`),
   startRun: (testId: string, choice: RunChoice, opts: RunOptions) =>
     call<RunMeta>("POST", `tests/${t(testId)}/runs`, { ...choice, ...opts }),
+  /** How many of a run's first steps a new run could replay instead of exploring again (0: none). */
+  resumable: (testId: string, runId: string) => call<{ steps: number; total: number }>("GET", `tests/${t(testId)}/runs/${t(runId)}/resumable`),
   stopRun: (testId: string, runId: string) => call<{ stopped: boolean }>("POST", `tests/${t(testId)}/runs/${t(runId)}/stop`),
   /** Lets a paused step-by-step run go on; `toEnd` stops the pausing. */
   continueRun: (testId: string, runId: string, toEnd = false) =>

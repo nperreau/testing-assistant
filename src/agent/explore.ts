@@ -42,6 +42,8 @@ export type ExploreEvent =
       decider?: "ai" | "human";
       browser: string;
       logPath: string;
+      /** Resumed from an earlier run: its first `steps` steps are replayed, not explored again. */
+      resumedFrom?: { runId: string; steps: number };
     }
   | { type: "warning"; message: string }
   /** The run's browser is being downloaded first (Playwright's Chromium, Firefox or WebKit). */
@@ -89,8 +91,10 @@ export type ExploreEvent =
       fragile: boolean;
       /** The model's own explanation, when it gave one. */
       reason?: string;
-      /** Index of the decision in the decision log (0-based), to look up the prompt. */
-      decision: number;
+      /** Index of the decision in the decision log (0-based), to look up the prompt. Absent for replayed actions. */
+      decision?: number;
+      /** Recorded in an earlier run and replayed here (resuming), not decided again. */
+      replayed?: true;
       /** File name of a screenshot taken after the action (in `screenshotDir`). */
       screenshot?: string;
       /** Where the action's element is on a screenshot (this one, or one from just before the action). */
@@ -183,6 +187,11 @@ export interface ExploreOptions {
    * aborts); returning nothing goes straight on.
    */
   pauseAfterStep?: (step: { stepId: string; next: { stepId: string; text: string } }) => Promise<void> | undefined;
+  /**
+   * Resume an earlier run: the actions it recorded for the test's first steps, replayed on the page
+   * (no decider) before exploring the rest. `steps[i]` must be the test's step i (see `resumableSteps`).
+   */
+  resume?: { runId: string; steps: { id: string; actions: TraceAction[] }[] };
 }
 
 export interface ExploreResult {
@@ -277,7 +286,17 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     steps: test.steps.map((s) => ({ id: s.id, text: s.text, status: "not-run", actions: [] })),
   };
 
-  emit({ type: "run-started", runId, name: test.file.name, model: decider.id, decider: decider.kind, browser: description, logPath });
+  const resume = opts.resume?.steps.length ? opts.resume : undefined;
+  emit({
+    type: "run-started",
+    runId,
+    name: test.file.name,
+    model: decider.id,
+    decider: decider.kind,
+    browser: description,
+    logPath,
+    ...(resume ? { resumedFrom: { runId: resume.runId, steps: resume.steps.length } } : {}),
+  });
 
   try {
     activity("setup", test.useStatePath || test.file.setup?.length ? "Setting up the test…" : "Opening a new page…");
@@ -302,9 +321,79 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     };
 
     let stopped = false;
+    /** Steps already dealt with by replaying an earlier run's actions. */
+    let replayedSteps = 0;
+    if (resume) {
+      // The earlier run's actions, as recorded, with every time limit on (even when a person
+      // records the rest): a recorded action that no longer works must fail, not wait forever.
+      const rctx: ExecContext = { ...ctx, navigationTimeout: opts.navigationTimeout, actionTimeout: undefined };
+      const total = resume.steps.reduce((n, s) => n + s.actions.length, 0);
+      let n = 0;
+      for (const [i, recorded] of resume.steps.entries()) {
+        const step = trace.steps[i];
+        if (!step || step.id !== recorded.id) throw new Error(`resume: step ${recorded.id} is not the test's step ${i + 1}`);
+        if (opts.signal?.aborted) break;
+        replayedSteps++;
+        emit({ type: "step-started", stepId: step.id, text: step.text });
+        try {
+          for (const action of recorded.actions) {
+            activity("replaying", `Replaying recorded action ${++n} of ${total}…`);
+            const nav = navigationWatcher(page);
+            try {
+              await untilStopped(
+                (async () => {
+                  await execute(rctx, action);
+                  await settle(page, settleOpts);
+                })(),
+                opts.signal,
+              );
+            } catch (e) {
+              if (e instanceof StoppedError) throw e;
+              throw new HarnessError(`the action recorded in the earlier run no longer works (${summarize(action)}): ${redactor.redact(shortError(e))}`);
+            } finally {
+              nav.stop();
+            }
+            step.actions.push(action);
+            stats.actions++;
+            const fragile = "target" in action && !!action.target?.fragile;
+            if (fragile) stats.fragileLocators++;
+            const screenshot = await shoot(page, opts.screenshotDir, action.id);
+            emit({
+              type: "action",
+              stepId: step.id,
+              actionId: action.id,
+              summary: summarize(action),
+              observed: action.observed,
+              fragile,
+              replayed: true,
+              screenshot,
+              trace: action,
+            });
+          }
+          step.status = "passed";
+        } catch (e) {
+          step.status = "failed";
+          if (e instanceof StoppedError) {
+            step.failure = "stopped by the user";
+            stopped = true;
+          } else if (e instanceof HarnessError) {
+            step.failure = e.message;
+          } else throw e;
+        }
+        const endShot = step.status === "failed" ? await shoot(page, opts.screenshotDir, `${step.id}-failed`) : undefined;
+        emit({ type: "step-finished", stepId: step.id, status: step.status, failure: step.failure, screenshot: endShot });
+        if (step.status === "failed") {
+          // The page is somewhere in the middle of that step: the decider takes over after it, if at all.
+          if (test.file.settings.onStepFailure === "stop") stopped = true;
+          break;
+        }
+      }
+      if (opts.signal?.aborted) stopped = true;
+    }
+
     /** Pages whose snapshot was cut to fit the budget (the user is warned once per page). */
     const cutPages = new Set<string>();
-    for (const step of trace.steps) {
+    for (const step of trace.steps.slice(replayedSteps)) {
       if (stopped) break;
       emit({ type: "step-started", stepId: step.id, text: step.text });
 

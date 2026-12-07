@@ -100,6 +100,8 @@ export interface RunMeta {
   stepByStep?: true;
   /** A person picked the actions in the browser (absent: the AI did). */
   decider?: "human";
+  /** Resumed an earlier run: its first `steps` steps were replayed as recorded. */
+  resumedFrom?: { runId: string; steps: number };
 }
 
 export class Workspace {

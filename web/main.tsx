@@ -226,6 +226,7 @@ function App() {
             key={test.id}
             testId={test.id}
             testName={draft.name}
+            savedSteps={test.steps}
             settings={state.settings}
             models={models}
             activeRun={state.activeRun}

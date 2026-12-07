@@ -59,6 +59,8 @@ function collectShots(events: UiEvent[], shotUrl: (file?: string) => string | un
 interface Props {
   testId: string;
   testName: string;
+  /** The test's steps as saved (resuming matches a run's steps against these). */
+  savedSteps: string[];
   settings: PublicSettings;
   models: ProviderModels[] | null;
   activeRun: RunMeta | null;
@@ -163,6 +165,22 @@ export function Chat(props: Props) {
 
   // When the run closes, refresh the list (status, steps passed).
   const closed = events.some((e) => e.type === "run-closed");
+  // The run shown didn't complete: how many of its steps a new run can replay before taking over.
+  const shownMeta = runs.find((r) => r.runId === runId);
+  const [resumable, setResumable] = useState<{ runId: string; steps: number } | null>(null);
+  useEffect(() => {
+    setResumable(null);
+    if (!runId || !shownMeta || shownMeta.status === "running" || shownMeta.status === "complete") return;
+    let gone = false;
+    api.resumable(testId, runId).then(
+      (r) => !gone && r.steps > 0 && r.steps < r.total && setResumable({ runId, steps: r.steps }),
+      () => {},
+    );
+    return () => {
+      gone = true;
+    };
+    // Saved changes to the steps change what still matches the run.
+  }, [testId, runId, shownMeta?.status, props.savedSteps.join("\n")]);
   useEffect(() => {
     if (!closed) return;
     api.runs(testId).then(setRuns, () => {});
@@ -185,16 +203,23 @@ export function Chat(props: Props) {
   // Providers that the profiles use and that don't answer.
   const providerErrors = (models ?? []).filter((m) => !m.ok && settings.profiles.some((p) => p.providerId === m.providerId));
 
-  const start = async (stepByStep = false) => {
+  const start = async (stepByStep = false, resumeFrom?: string) => {
     if (!human && !choice) return;
     setStarting(true);
     // A human run always shows the browser: that's where the person picks.
-    const meta = await props.onRun(human ? { decider: "human" } : { profileId: choice }, { headed: human || headed, stepByStep });
+    const meta = await props.onRun(human ? { decider: "human" } : { profileId: choice }, {
+      headed: human || headed,
+      stepByStep,
+      ...(resumeFrom ? { resumeFrom } : {}),
+    });
     setStarting(false);
     // A server started before step by step existed ignores the option (the page can be newer than
     // the server with --dev): say so instead of running straight through.
     if (meta && stepByStep && !meta.stepByStep) {
       props.onError(new Error("This server doesn't know step by step yet and runs straight through: restart the UI server (npm run ui)."));
+    }
+    if (meta && resumeFrom && !meta.resumedFrom) {
+      props.onError(new Error("This server doesn't know how to resume yet and runs the whole test: restart the UI server (npm run ui)."));
     }
     if (meta) {
       setRuns((rs) => [meta, ...rs]);
@@ -221,7 +246,7 @@ export function Chat(props: Props) {
     );
   };
 
-  const meta = runs.find((r) => r.runId === runId);
+  const meta = shownMeta;
   const tokens = useMemo(() => tokenStatus(events), [events]);
   const shots = useMemo(
     () => collectShots(events, (file) => (file && runId ? api.shotUrl(testId, runId, file) : undefined)),
@@ -235,7 +260,7 @@ export function Chat(props: Props) {
           <h2>Assistant</h2>
           <span className="muted small" title={meta?.profile ? profileSummary(meta.profile) : undefined}>
             {meta
-              ? `${meta.model} · ${timeAgo(meta.startedAt)}${meta.reasoning ? ` · reasoning ${meta.reasoning}` : ""}${meta.stepByStep ? " · step by step" : ""}`
+              ? `${meta.model} · ${timeAgo(meta.startedAt)}${meta.reasoning ? ` · reasoning ${meta.reasoning}` : ""}${meta.stepByStep ? " · step by step" : ""}${meta.resumedFrom ? ` · resumed at step ${meta.resumedFrom.steps + 1}` : ""}`
               : "Explores the site and reports each action it finds"}
             {meta && tokens && (
               <span className={`token-total${tokens.known ? "" : " unknown"}`} title={tokens.detail}>
@@ -376,8 +401,10 @@ export function Chat(props: Props) {
                       : undefined
               }
               label={starting ? "Starting…" : "▶ Run"}
-              menu={!human}
+              stepByStep={!human}
+              resumeAt={resumable ? resumable.steps + 1 : undefined}
               onRun={(stepByStep) => void start(stepByStep)}
+              onResume={() => resumable && void start(false, resumable.runId)}
             />
           )}
         </div>
@@ -430,22 +457,30 @@ function pausedAt(events: UiEvent[]): PausedEvent | undefined {
 }
 
 /**
- * "▶ Run" with a ▾ menu: "Step by step" pauses after each step until Continue is pressed.
- * Without `menu` (a person recording: they finish each step in the browser already), just "▶ Run".
+ * "▶ Run" with a ▾ menu: "Step by step" pauses after each step until Continue is pressed (not for
+ * a person recording: they finish each step in the browser already). "Resume from step N", when
+ * the run shown didn't complete: replays the steps it passed, then goes on from there. With
+ * neither, just "▶ Run".
  */
 function RunButton({
   disabled,
   title,
   label,
-  menu = true,
+  stepByStep = true,
+  resumeAt,
   onRun,
+  onResume,
 }: {
   disabled: boolean;
   title?: string;
   label: string;
-  menu?: boolean;
+  stepByStep?: boolean;
+  /** The step a resumed run would start exploring at; absent: nothing to resume. */
+  resumeAt?: number;
   onRun(stepByStep: boolean): void;
+  onResume(): void;
 }) {
+  const menu = stepByStep || resumeAt !== undefined;
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const caret = useRef<HTMLButtonElement>(null);
@@ -498,16 +533,32 @@ function RunButton({
       )}
       {menu && open && (
         <div className="menu up" role="menu" aria-label="Run" onKeyDown={menuKeys}>
-          <button
-            role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              onRun(true);
-            }}
-          >
-            <b>Step by step</b>
-            <span className="muted small">Pause after each step until you press Continue</span>
-          </button>
+          {resumeAt !== undefined && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onResume();
+              }}
+            >
+              <b>Resume from step {resumeAt}</b>
+              <span className="muted small">
+                Replay the {resumeAt === 2 ? "step" : `${resumeAt - 1} steps`} this run passed in a browser, then go on from step {resumeAt}
+              </span>
+            </button>
+          )}
+          {stepByStep && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onRun(true);
+              }}
+            >
+              <b>Step by step</b>
+              <span className="muted small">Pause after each step until you press Continue</span>
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -597,10 +648,10 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
   /** A person picks the actions (from the run's start): no prompts, tokens or model calls to show. */
   let human = false;
   let warnedUnreported = false;
-  const callInfo = (n: number) => {
-    const d = decided.get(n);
+  const callInfo = (n: number | undefined) => {
+    const d = n === undefined ? undefined : decided.get(n);
     if (!d) return null;
-    shown.add(n);
+    shown.add(d.decision);
     return (
       <>
         <TokenChip usage={d.usage} />
@@ -619,6 +670,14 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
       case "run-started":
         model = e.model;
         human = e.decider === "human";
+        if (e.resumedFrom) {
+          const n = e.resumedFrom.steps;
+          out.push(
+            <div key={`${i}-resume`} className="note">
+              ↻ Resuming an earlier run: replaying the {n === 1 ? "step" : `${n} steps`} it passed, as recorded, then going on from step {n + 1}.
+            </div>,
+          );
+        }
         out.push(
           human ? (
             <div key={i} className="bubble assistant">
@@ -696,6 +755,11 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
               <div className="action-text">
                 <span className={`verb ${a.type}`}>{a.type}</span> {describeAction(a)}
                 {gone && <span className="chip" title="Removed from the test while recording">removed</span>}
+                {e.replayed && (
+                  <span className="chip" title="Recorded in the earlier run and replayed as it was, not decided again">
+                    replayed
+                  </span>
+                )}
               </div>
               {target && (
                 <code className="locator">
@@ -716,8 +780,8 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
                 {e.observed?.appeared?.slice(0, 2).map((x) => (
                   <span key={x} className="chip">+ {x}</span>
                 ))}
-                {!human && (
-                  <button className="link small" onClick={() => onPrompt(e.decision)}>
+                {!human && e.decision !== undefined && (
+                  <button className="link small" onClick={() => onPrompt(e.decision!)}>
                     what the model saw
                   </button>
                 )}
