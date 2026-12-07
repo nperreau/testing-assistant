@@ -96,9 +96,14 @@ export class OpenAICompatibleBackend implements ChatBackend {
 
   async loaded(signal?: AbortSignal): Promise<boolean | undefined> {
     if (this.cantTellLoaded) return undefined;
-    const r = await localLoaded(this.opts.endpoint, this.opts.model, signal);
-    // A server that can't tell once won't later: stop asking before every call.
-    if (r === undefined && !signal?.aborted) this.cantTellLoaded = true;
+    let r: boolean | undefined;
+    try {
+      r = await localLoaded(this.opts.endpoint, this.opts.model, signal);
+    } catch {
+      return undefined; // no answer in time (busy loading?): ask again next call
+    }
+    // A server that said it can't tell won't later: stop asking before every call.
+    if (r === undefined) this.cantTellLoaded = true;
     return r;
   }
 

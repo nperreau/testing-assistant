@@ -1,8 +1,11 @@
 /**
  * Whether a local server has the model in memory, so the UI can say "Waking up…"
  * while it loads instead of "Thinking…". Only servers that can tell are asked (Ollama, LM Studio);
- * any doubt (other server, no answer, unknown reply) is `undefined`, never a guess.
+ * any doubt (other server, unknown reply) is `undefined`, never a guess. A server that doesn't
+ * answer in time (busy loading, down) throws `NoAnswer`: it may well tell next time.
  */
+
+export class NoAnswer extends Error {}
 
 /** Answers must be quick: this runs before each model call. */
 const CHECK_TIMEOUT_MS = 1500;
@@ -41,12 +44,13 @@ export async function localLoaded(endpoint: string, model: string, signal?: Abor
 const withTag = (name: string) => (name.includes(":") ? name : `${name}:latest`);
 
 async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
+  const timeout = AbortSignal.timeout(CHECK_TIMEOUT_MS);
+  let res: Response;
   try {
-    const timeout = AbortSignal.timeout(CHECK_TIMEOUT_MS);
-    const res = await fetch(url, { signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
-    if (!res.ok) return undefined;
-    return await res.json();
+    res = await fetch(url, { signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
   } catch {
-    return undefined;
+    throw new NoAnswer(url);
   }
+  if (!res.ok) return undefined;
+  return res.json().catch(() => undefined);
 }

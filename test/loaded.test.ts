@@ -66,4 +66,18 @@ describe("is the model loaded", () => {
     expect(hits).toBe(first);
     empty.close();
   });
+
+  test("no answer in time isn't taken as \"can't tell\": the next call asks again", async () => {
+    const down = createServer();
+    await new Promise<void>((r) => down.listen(0, "127.0.0.1", r));
+    const port = (down.address() as AddressInfo).port;
+    await new Promise<void>((r) => down.close(() => r()));
+    const b = compat(`http://127.0.0.1:${port}/v1`, "warm-model");
+    expect(await b.loaded()).toBeUndefined();
+    // Same port, now answering like LM Studio.
+    const up = createServer((req, res) => res.end(JSON.stringify(req.url === "/api/v0/models/warm-model" ? { state: "loaded" } : {})));
+    await new Promise<void>((r) => up.listen(port, "127.0.0.1", r));
+    expect(await b.loaded()).toBe(true);
+    up.close();
+  });
 });
