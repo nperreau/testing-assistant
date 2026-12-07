@@ -107,10 +107,10 @@ export class LlmDecisionModel implements DecisionModel {
     this.opts.onWarning?.(
       "a reply was cut off at the output token limit before the model finished. " +
         (r === "off"
-          ? "Raise “Max answer tokens” in Settings."
+          ? "Raise “Max answer tokens” in Settings → Model behavior."
           : r === "on"
-            ? "Reasoning counts against that limit: raise “… with reasoning on” in Settings, or turn reasoning off."
-            : "If the model reasons, that counts against the limit: raise “Max answer tokens” in Settings, or turn reasoning off."),
+            ? "Reasoning counts against that limit: raise “… with reasoning on” in Settings → Model behavior, or turn reasoning off."
+            : "If the model reasons, that counts against the limit: raise “Max answer tokens” in Settings → Model behavior, or turn reasoning off."),
     );
   }
 

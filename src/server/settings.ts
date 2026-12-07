@@ -1,5 +1,5 @@
 /**
- * UI settings: AI providers, model behaviour, browser. Stored in `.explorer/ui.json`.
+ * UI settings: appearance, AI providers, model behaviour, browser. Stored in `.explorer/ui.json`.
  * API keys live separately in `.explorer/secrets.env` and are never sent back to the browser.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -42,6 +42,8 @@ export const SettingsSchema = z.object({
   headed: z.boolean().default(false),
   /** Browser: "chrome", "msedge", "firefox", "webkit", or "" for the bundled Chromium. */
   channel: z.string().default("chrome"),
+  /** Colour theme of the web app: follow the system, or force light or dark. */
+  theme: z.enum(["system", "light", "dark"]).default("system"),
   /** Squash TM connection for importing test cases. The token or password is in secrets.env. */
   squash: z
     .object({

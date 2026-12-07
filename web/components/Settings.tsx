@@ -10,11 +10,26 @@ interface Props {
   onError(e: unknown): void;
 }
 
+const TABS = [
+  { id: "appearance", label: "Appearance" },
+  { id: "providers", label: "AI providers" },
+  { id: "behavior", label: "Model behavior" },
+  { id: "browser", label: "Browser" },
+] as const;
+type Tab = (typeof TABS)[number]["id"];
+
+const THEMES: { id: Settings["theme"]; label: string; hint: string }[] = [
+  { id: "system", label: "System", hint: "Follow this computer" },
+  { id: "light", label: "Light", hint: "Always light" },
+  { id: "dark", label: "Dark", hint: "Always dark" },
+];
+
 export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
   const [s, setS] = useState<PublicSettings>(structuredClone(settings));
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [checks, setChecks] = useState<Record<string, ProviderModels | "checking">>({});
   const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState<Tab>("appearance");
 
   const setProvider = (id: string, patch: Partial<Provider>) =>
     setS({ ...s, providers: s.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)) });
@@ -54,9 +69,41 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
   };
 
   return (
-    <Modal title="AI provider & settings" onClose={onClose} wide>
+    <Modal title="Settings" onClose={onClose} wide>
       <div className="settings">
-        <section>
+        <nav className="settings-tabs" role="tablist" aria-label="Settings">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              id={`settings-tab-${t.id}`}
+              aria-selected={tab === t.id}
+              aria-controls={`settings-panel-${t.id}`}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+
+        {/* Panels stay mounted while hidden, so edits and the browser install survive switching tabs. */}
+        <section className="settings-panel" role="tabpanel" id="settings-panel-appearance" aria-labelledby="settings-tab-appearance" hidden={tab !== "appearance"}>
+          <h4>Theme</h4>
+          <div className="theme-choice" role="radiogroup" aria-label="Theme">
+            {THEMES.map((t) => (
+              <label key={t.id}>
+                <input type="radio" name="theme" checked={(s.theme ?? "system") === t.id} onChange={() => setS({ ...s, theme: t.id })} />
+                <span>
+                  {t.label}
+                  <br />
+                  <span className="muted small">{t.hint}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </section>
+
+        <section className="settings-panel" role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden={tab !== "providers"}>
           <h4>AI providers</h4>
           <p className="muted small">
             Turn on the servers you use. The model list in the chat shows every model they offer, so you can switch models per run.
@@ -133,9 +180,9 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
           </button>
         </section>
 
-        <section className="grid2">
+        <section className="settings-panel" role="tabpanel" id="settings-panel-behavior" aria-labelledby="settings-tab-behavior" hidden={tab !== "behavior"}>
           <div>
-            <h4>Model behaviour</h4>
+            <h4>Model behavior</h4>
             <label className="field">
               <span>JSON output</span>
               <select value={s.json} onChange={(e) => setS({ ...s, json: e.target.value as Settings["json"] })}>
@@ -182,6 +229,9 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
               Ask the model for a reason before every action
             </label>
           </div>
+        </section>
+
+        <section className="settings-panel" role="tabpanel" id="settings-panel-browser" aria-labelledby="settings-tab-browser" hidden={tab !== "browser"}>
           <div>
             <h4>Browser</h4>
             <BrowserPicker value={s.channel} onChange={(channel) => setS({ ...s, channel })} onError={onError} />

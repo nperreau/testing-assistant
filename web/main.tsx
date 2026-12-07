@@ -53,6 +53,13 @@ function App() {
     refreshModels();
   }, [refresh, refreshModels, fail]);
 
+  // Light/dark theme from Settings → Appearance; "system" leaves it to the OS.
+  const theme = state?.settings.theme ?? "system";
+  useEffect(() => {
+    if (theme === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
   // Load the selected test into an editable draft.
   useEffect(() => {
     setSaveError(null);
