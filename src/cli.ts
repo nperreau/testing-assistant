@@ -4,6 +4,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { AiDecider } from "./agent/ai-decider.ts";
 import { explore, type ExploreEvent, type ExploreResult } from "./agent/explore.ts";
 import { launchBrowser } from "./browser/launch.ts";
 import { SetupError } from "./browser/perform.ts";
@@ -171,15 +172,16 @@ async function cmdExplore(args: string[]) {
 
   const result = await explore({
     test,
-    model,
+    decider: new AiDecider(model, {
+      promptVariant: config.promptVariant,
+      requireReason: model.requireReason ?? config.requireReason,
+    }),
     headed: o.headed,
     channel: o.channel ?? config.browser.channel,
-    promptVariant: config.promptVariant,
     maxSnapshotTokens: config.maxSnapshotTokens,
     maxActionsPerStep: config.maxActionsPerStep,
     maxFailuresInARow: config.maxFailuresInARow,
     navigationTimeout: config.navigationTimeout,
-    requireReason: model.requireReason ?? config.requireReason,
     testIdAttribute: config.testIdAttribute,
     onEvent: render,
   });

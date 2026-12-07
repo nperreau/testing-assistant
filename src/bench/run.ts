@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { startSite } from "../../bench/site/server.ts";
 import { DecisionSchema, ReasonedDecisionSchema } from "../agent/actions.schema.ts";
+import { AiDecider } from "../agent/ai-decider.ts";
 import { explore } from "../agent/explore.ts";
 import { buildMessages, loadSystemPrompt } from "../agent/prompt.ts";
 import { ProviderError } from "../llm/backends/openai-compatible.ts";
@@ -169,10 +170,8 @@ export async function runE2E(opts: E2EOptions): Promise<CaseRun[]> {
             try {
               const r = await explore({
                 test,
-                model,
+                decider: new AiDecider(model, { promptVariant: prompt, requireReason }),
                 channel: opts.channel,
-                promptVariant: prompt,
-                requireReason,
                 maxSnapshotTokens: opts.maxSnapshotTokens,
                 maxActionsPerStep: opts.maxActionsPerStep,
                 maxFailuresInARow: opts.maxFailuresInARow,

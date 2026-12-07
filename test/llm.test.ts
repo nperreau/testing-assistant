@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { startSite, type RunningSite } from "../bench/site/server.ts";
 import { DecisionSchema } from "../src/agent/actions.schema.ts";
+import { AiDecider } from "../src/agent/ai-decider.ts";
 import { explore, type ExploreEvent } from "../src/agent/explore.ts";
 import { ConfigError, ConfigSchema, createModel, loadConfig } from "../src/config.ts";
 import { openAiReasoningFields, OpenAICompatibleBackend, ProviderError } from "../src/llm/backends/openai-compatible.ts";
@@ -510,7 +511,7 @@ describe("explore through an OpenAI-compatible server", () => {
     const m = createModel({ provider: "openai-compatible", endpoint, model: "fake-7b", json: "prompt-only" }, ConfigSchema.parse({}));
     const r = await explore({
       test: t,
-      model: m,
+      decider: new AiDecider(m),
       channel: loadConfig().browser.channel,
       runsDir: join(tmpdir(), "explorer-llm-runs"),
     });
@@ -542,10 +543,9 @@ describe("explore through an OpenAI-compatible server", () => {
     const events: ExploreEvent[] = [];
     const r = await explore({
       test: t,
-      model: m,
+      decider: new AiDecider(m, { streamReplies: true }),
       channel: loadConfig().browser.channel,
       runsDir: join(tmpdir(), "explorer-llm-runs"),
-      streamReplies: true,
       onEvent: (e) => events.push(e),
     });
     expect(r.trace.status).toBe("complete");
@@ -578,10 +578,9 @@ describe("explore through an OpenAI-compatible server", () => {
       const events: ExploreEvent[] = [];
       const r = await explore({
         test: t,
-        model: m,
+        decider: new AiDecider(m, { streamReplies: true }),
         channel: loadConfig().browser.channel,
         runsDir: join(tmpdir(), "explorer-llm-runs"),
-        streamReplies: true,
         signal: stop.signal,
         onEvent: (e) => {
           events.push(e);

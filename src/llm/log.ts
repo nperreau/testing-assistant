@@ -12,7 +12,8 @@ export interface DecisionLogEntry {
   stepId: string;
   turn: number;
   model: string;
-  promptVariant: string;
+  /** Only for deciders that use a prompt. */
+  promptVariant?: string;
   messages: ChatMessage[];
   attempts: DecisionAttempt[];
   decision?: unknown;

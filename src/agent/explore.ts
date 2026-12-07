@@ -19,17 +19,15 @@ import { RefError, resolveRef } from "../browser/refs.ts";
 import { diff, DEFAULT_SETTLE, hasEffect, navigationWatcher, observe, settle, type SettleOptions } from "../browser/settle.ts";
 import { describe, isInIframe, renderSnapshotWithInfo, takeSnapshot, type Snapshot } from "../browser/snapshot.ts";
 import { DecisionLog } from "../llm/log.ts";
-import { ModelError, type DecisionAttempt, type DecisionModel, type TokenUsage } from "../llm/types.ts";
+import type { TokenUsage } from "../llm/types.ts";
 import { Redactor } from "../redact.ts";
 import { httpCredentials, placeholdersIn, substitute, type LoadedTest } from "../testfile.ts";
 import { toCode } from "../trace/locator.ts";
 import { replay } from "../trace/replay.ts";
 import type { Observed, Step, SuggestedAssertion, Target, Trace, TraceAction } from "../trace/trace.schema.ts";
-import { DecisionSchema, ReasonedDecisionSchema, type ActingDecision } from "./actions.schema.ts";
-import { buildMessages, loadSystemPrompt, type PromptState } from "./prompt.ts";
-
-/** How often the reply being written is sent to the UI. */
-const LIVE_INTERVAL_MS = 200;
+import type { ActingDecision } from "./actions.schema.ts";
+import { DecideError, type Decider, type DeciderHooks } from "./decider.ts";
+import type { PromptState } from "./prompt.ts";
 
 export const TOOL_VERSION = "0.1.0";
 const PLAYWRIGHT_VERSION = (createRequire(import.meta.url)("playwright/package.json") as { version: string }).version;
@@ -43,7 +41,7 @@ export type ExploreEvent =
   /** The model is being asked for the next decision (`turn` counts within the step). */
   | { type: "deciding"; stepId: string; turn: number }
   /**
-   * The reply being written, while it streams in (only with `streamReplies`), at most a few times a
+   * The reply being written, while it streams in (only from an AiDecider with `streamReplies`), at most a few times a
    * second. Live only: the UI server doesn't save these; "decided" has the final reply.
    */
   | {
@@ -124,6 +122,9 @@ export type ActivityPhase =
 export interface ExploreStats {
   actions: number;
   fragileLocators: number;
+  /** Decisions asked of the decider: line N of the decision log is decision N. */
+  decisions: number;
+  /** Calls to a model (AI deciders only). */
   modelCalls: number;
   rejections: number;
   durationMs: number;
@@ -138,12 +139,10 @@ export interface ExploreStats {
 
 export interface ExploreOptions {
   test: LoadedTest;
-  model: DecisionModel;
+  /** Who picks each action: an AI (`AiDecider`), or later a human. */
+  decider: Decider;
   channel?: string;
   headed?: boolean;
-  promptVariant?: string;
-  /** Require a "reason" before every action (see actions.schema.ts). */
-  requireReason?: boolean;
   maxActionsPerStep?: number;
   /** Fail the step after this many attempts in a row that didn't work (default 4). */
   maxFailuresInARow?: number;
@@ -157,8 +156,6 @@ export interface ExploreOptions {
   settle?: SettleOptions;
   runsDir?: string;
   onEvent?: (e: ExploreEvent) => void;
-  /** Stream model replies and emit "thinking" events as they arrive (the UI's live view). */
-  streamReplies?: boolean;
   /** Use this id for the run (and its decision-log folder) instead of a generated one. */
   runId?: string;
   /** Stops the run, cutting off a reply the model is still writing. Steps not reached stay "not-run". */
@@ -193,8 +190,7 @@ const CHECK_ROLES = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", 
 
 export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   const started = Date.now();
-  const { test, model } = opts;
-  const promptVariant = opts.promptVariant ?? "v1";
+  const { test, decider } = opts;
   const maxActions = opts.maxActionsPerStep ?? 8;
   const maxFailures = opts.maxFailuresInARow ?? 4;
   const settleOpts = opts.settle ?? DEFAULT_SETTLE;
@@ -208,32 +204,16 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   const runId = opts.runId ?? `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
   const logPath = join(opts.runsDir ?? "runs", runId, "decisions.jsonl");
   const log = new DecisionLog(logPath, redactor);
-  const system = loadSystemPrompt(promptVariant);
   const stats: ExploreStats = {
-    actions: 0, fragileLocators: 0, modelCalls: 0, rejections: 0, durationMs: 0,
+    actions: 0, fragileLocators: 0, decisions: 0, modelCalls: 0, rejections: 0, durationMs: 0,
     promptTokens: 0, completionTokens: 0, uncountedCalls: 0,
   };
-  const count = (usage: TokenUsage | undefined) => {
+  const modelCall = (usage: TokenUsage | undefined) => {
+    stats.modelCalls++;
     if (usage?.promptTokens === undefined || usage.completionTokens === undefined) stats.uncountedCalls++;
     stats.promptTokens += usage?.promptTokens ?? 0;
     stats.completionTokens += usage?.completionTokens ?? 0;
     if (usage?.reasoningTokens !== undefined) stats.reasoningTokens = (stats.reasoningTokens ?? 0) + usage.reasoningTokens;
-  };
-  const decided = (stepId: string, decision: number, usage: TokenUsage | undefined, latencyMs: number, attempts: DecisionAttempt[], failed?: boolean) => {
-    count(usage);
-    const reasoning = attempts
-      .map((a) => a.reasoning)
-      .filter(Boolean)
-      .join("\n\n— retry —\n\n");
-    emit({
-      type: "decided",
-      stepId,
-      decision,
-      latencyMs,
-      ...(usage ? { usage } : {}),
-      ...(reasoning ? { reasoning: reasoning.slice(0, 20_000) } : {}),
-      ...(failed ? { failed } : {}),
-    });
   };
 
   const activity = (phase: ActivityPhase, label: string) => emit({ type: "activity", phase, label });
@@ -257,8 +237,9 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     replay: null,
     meta: {
       createdAt: new Date().toISOString(),
-      model: model.id,
-      promptVariant,
+      model: decider.id,
+      decider: decider.kind,
+      ...(decider.promptVariant ? { promptVariant: decider.promptVariant } : {}),
       tool: TOOL_VERSION,
       playwright: PLAYWRIGHT_VERSION,
       browser: description,
@@ -266,7 +247,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     steps: test.steps.map((s) => ({ id: s.id, text: s.text, status: "not-run", actions: [] })),
   };
 
-  emit({ type: "run-started", runId, name: test.file.name, model: model.id, browser: description, logPath });
+  emit({ type: "run-started", runId, name: test.file.name, model: decider.id, browser: description, logPath });
 
   try {
     activity("setup", test.useStatePath || test.file.setup?.length ? "Setting up the test…" : "Opening a new page…");
@@ -350,62 +331,35 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           snapshot: rendered.text,
           translate: test.file.settings.translate,
         };
-        const messages = buildMessages({ system, requireReason: opts.requireReason, ...input });
-
-        // Asked first, so a model that has to load says "Waking up" from the start, not "Thinking".
-        const loaded = await model.isLoaded?.(opts.signal).catch(() => undefined);
-        emit({ type: "deciding", stepId: step.id, turn });
-        if (loaded === false) activity("waking", "Waking up…");
-        const decisionIndex = stats.modelCalls;
-        stats.modelCalls++;
+        const decisionIndex = stats.decisions;
+        stats.decisions++;
+        const hooks: DeciderHooks = {
+          emit,
+          activity,
+          log: (entry) => log.write({ ts: new Date().toISOString(), runId, stepId: step.id, turn, ...entry }),
+          modelCall,
+        };
         let decision;
+        /** The snapshot the decision's refs belong to. */
+        let decidedOn = snap;
         try {
-          let lastLive = 0;
-          const res = await model.decide({
-            messages,
-            schema: opts.requireReason ? ReasonedDecisionSchema : DecisionSchema,
-            context: { stepId: step.id, stepText: step.text, snapshot: snap, input, page },
-            signal: opts.signal,
-            onProgress: opts.streamReplies
-              ? (p) => {
-                          // Every piece would be too many events: a few per second is enough to watch.
-                  const now = Date.now();
-                  if (now - lastLive < LIVE_INTERVAL_MS && p.tokens > 1) return;
-                  lastLive = now;
-                  emit({
-                    type: "thinking",
-                    stepId: step.id,
-                    decision: decisionIndex,
-                    attempt: p.attempt,
-                    reasoning: p.reasoning.slice(-20_000),
-                    answer: p.answer,
-                    tokens: p.tokens,
-                  });
-                }
-              : undefined,
-          });
+          const res = await decider.decide(
+            { stepId: step.id, stepText: step.text, turn, decision: decisionIndex, state: input, snapshot: snap, page, signal: opts.signal },
+            hooks,
+          );
           decision = res.decision;
-          log.write({
-            ts: new Date().toISOString(), runId, stepId: step.id, turn, model: model.id, promptVariant,
-            messages, attempts: res.attempts, decision, latencyMs: res.latencyMs, usage: res.usage,
-          });
-          decided(step.id, decisionIndex, res.usage, res.latencyMs, res.attempts);
+          if (res.snapshot) decidedOn = res.snapshot;
         } catch (e) {
           if (opts.signal?.aborted) {
-            // Stop pressed while the model was answering: its request was cancelled.
+            // Stop pressed while the decider was at it (e.g. a model's request was cancelled).
             step.status = "failed";
             step.failure = "stopped by the user";
             stopped = true;
             break;
           }
-          if (!(e instanceof ModelError)) throw e;
-          log.write({
-            ts: new Date().toISOString(), runId, stepId: step.id, turn, model: model.id, promptVariant,
-            messages, attempts: e.attempts, error: e.message, latencyMs: 0, usage: e.usage,
-          });
-          decided(step.id, decisionIndex, e.usage, 0, e.attempts, true);
+          if (!(e instanceof DecideError)) throw e;
           step.status = "failed";
-          step.failure = `model error: ${e.message}`;
+          step.failure = e.message;
           break;
         }
 
@@ -448,7 +402,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             throw new HarnessError(`you already tried ${attempted} for this step and it didn't work; do something different, or reply "fail" if the step can't be done`);
           }
           if ("ref" in decision && decision.ref) activity("acting", "Finding the element…");
-          const action = await toTraceAction(page, ctx, snap, decision, `${step.id}.a${step.actions.length + 1}`, test, redactor, {
+          const action = await toTraceAction(page, ctx, decidedOn, decision, `${step.id}.a${step.actions.length + 1}`, test, redactor, {
             testIdAttribute: opts.testIdAttribute ?? "data-testid",
           }).catch((e: unknown) => {
             throw e instanceof RefError || e instanceof LocatorError ? new HarnessError(e.message) : e;

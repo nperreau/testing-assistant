@@ -7,6 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { startSite, type RunningSite } from "../bench/site/server.ts";
+import type { Decision } from "../src/agent/actions.schema.ts";
+import { AiDecider } from "../src/agent/ai-decider.ts";
+import { DecideError, type Decided, type Decider, type DeciderHooks, type Situation } from "../src/agent/decider.ts";
 import { explore, type ExploreEvent, type ExploreOptions } from "../src/agent/explore.ts";
 import { launchBrowser } from "../src/browser/launch.ts";
 import { synthesizeTarget } from "../src/browser/locators.ts";
@@ -38,7 +41,7 @@ async function run(testFile: string, decisions: string, load: LoadOptions = {}, 
   const events: ExploreEvent[] = [];
   const result = await explore({
     test: t,
-    model: new ScriptedModel(decisions),
+    decider: new AiDecider(new ScriptedModel(decisions)),
     channel,
     runsDir: join(tmp, "runs"),
     onEvent: (e) => events.push(e),
@@ -554,6 +557,103 @@ describe("aria-ref selector (not in Playwright's typed API)", () => {
     } finally {
       await browser.close();
     }
+  });
+});
+
+/** One planned decision: built from the snapshot the decider looks at. */
+type Planned = (find: (role: string, name: string) => string) => Decision;
+
+/**
+ * A decider with no model behind it, like the human decider will be: a fixed plan per step, refs
+ * looked up by role and name. With `fresh`, it takes its own snapshot and returns it.
+ */
+class PlanDecider implements Decider {
+  readonly id = "plan";
+  readonly kind = "human";
+  readonly seen: Situation[] = [];
+  private readonly cursor = new Map<string, number>();
+
+  constructor(
+    private readonly plan: Record<string, Planned[]>,
+    private readonly fresh = false,
+  ) {}
+
+  async decide(s: Situation, hooks: DeciderHooks): Promise<Decided> {
+    this.seen.push(s);
+    const i = this.cursor.get(s.stepId) ?? 0;
+    this.cursor.set(s.stepId, i + 1);
+    const next = this.plan[s.stepId]?.[i];
+    if (!next) throw new DecideError(`nothing planned for ${s.stepId}`);
+    const snap = this.fresh ? await takeSnapshot(s.page, new Redactor()) : s.snapshot;
+    const find = (role: string, name: string) => {
+      const ref = [...snap.byRef.values()].find((n) => n.role === role && n.name === name)?.ref;
+      if (!ref) throw new Error(`no ${role} "${name}" on the page`);
+      return ref;
+    };
+    const decision = next(find);
+    hooks.log({ model: this.id, messages: [], attempts: [], decision, latencyMs: 0 });
+    return this.fresh ? { decision, snapshot: snap } : { decision };
+  }
+}
+
+const loginPlan: Record<string, Planned[]> = {
+  s1: [() => ({ action: "goto", url: "/login" }), () => ({ action: "done" })],
+  s2: [
+    (find) => ({ action: "fill", ref: find("textbox", "Email"), value: "{{EMAIL}}" }),
+    (find) => ({ action: "fill", ref: find("textbox", "Password"), value: "{{PASSWORD}}" }),
+    (find) => ({ action: "click", ref: find("button", "Sign in") }),
+    () => ({ action: "done" }),
+  ],
+  s3: [(find) => ({ action: "assert", kind: "visible", ref: find("heading", "Welcome") }), () => ({ action: "done" })],
+};
+
+describe("explorer with a decider that is not a model", () => {
+  async function runWith(decider: Decider) {
+    const t = loadTest(join(CASES, "login.yaml"), { baseURL: site.url, saveStatePath: join(tmp, "plan-state.json") });
+    const events: ExploreEvent[] = [];
+    const r = await explore({ test: t, decider, channel, runsDir: join(tmp, "runs"), onEvent: (e) => events.push(e) });
+    TraceSchema.parse(r.trace);
+    return { ...r, events };
+  }
+
+  test("records the same verified trace, with no prompt, model call or token", async () => {
+    const decider = new PlanDecider(loginPlan);
+    const r = await runWith(decider);
+    expect(r.trace.status).toBe("complete");
+    expect(r.trace.replay).toEqual({ passed: true });
+    expect(r.trace.meta).toMatchObject({ model: "plan", decider: "human" });
+    expect(r.trace.meta.promptVariant).toBeUndefined();
+    expect(r.stats).toMatchObject({ decisions: 8, modelCalls: 0, promptTokens: 0, rejections: 0 });
+    expect(r.trace.steps[1]!.actions[2]!).toMatchObject({
+      type: "click",
+      target: { locator: { kind: "role", role: "button", name: "Sign in", exact: true } },
+    });
+    // Line N of the decision log is decision N, as the events say.
+    const lines = readFileSync(r.logPath, "utf8").trim().split("\n");
+    expect(lines).toHaveLength(8);
+    const actions = r.events.filter((e): e is Extract<ExploreEvent, { type: "action" }> => e.type === "action");
+    for (const a of actions) {
+      expect(JSON.parse(lines[a.decision]!).decision).toMatchObject({ action: a.trace.type });
+    }
+    // Model-only events never come from a decider that doesn't emit them.
+    expect(r.events.some((e) => e.type === "deciding" || e.type === "decided" || e.type === "thinking")).toBe(false);
+    // The decider is shown how the step is going: what was done so far in it.
+    const clickTurn = decider.seen.find((s) => s.stepId === "s2" && s.turn === 3)!;
+    expect(clickTurn.state.done).toHaveLength(2);
+    expect(clickTurn.state.stepText).toBe("Log in with email {{EMAIL}} and password {{PASSWORD}}");
+  });
+
+  test("refs are taken from the snapshot the decider returns, when it took a newer one", async () => {
+    const r = await runWith(new PlanDecider(loginPlan, true));
+    expect(r.trace.status).toBe("complete");
+    expect(r.stats.rejections).toBe(0);
+    expect(r.trace.steps[1]!.actions.map((a) => a.type)).toEqual(["fill", "fill", "click"]);
+  });
+
+  test("a DecideError fails the step with its message", async () => {
+    const r = await runWith(new PlanDecider({ s1: loginPlan.s1!, s2: loginPlan.s2!.slice(0, 1) }));
+    expect(r.trace.steps[1]).toMatchObject({ status: "failed", failure: "nothing planned for s2" });
+    expect(r.trace.status).toBe("incomplete");
   });
 });
 

@@ -87,8 +87,12 @@ export const TraceSchema = z.object({
     .nullable(),
   meta: z.object({
     createdAt: z.string(),
+    /** Who decided the actions: the model's name, or the human decider's. */
     model: z.string(),
-    promptVariant: z.string(),
+    /** Absent in traces from before deciders: those were all "ai". */
+    decider: z.enum(["ai", "human"]).optional(),
+    /** Only for deciders that use a prompt. */
+    promptVariant: z.string().optional(),
     tool: z.string(),
     playwright: z.string(),
     browser: z.string(),

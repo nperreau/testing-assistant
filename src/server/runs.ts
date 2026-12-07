@@ -8,6 +8,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { AiDecider } from "../agent/ai-decider.ts";
 import { explore, type ExploreEvent } from "../agent/explore.ts";
 import { SetupError } from "../browser/perform.ts";
 import { ProviderError } from "../llm/backends/openai-compatible.ts";
@@ -120,21 +121,22 @@ export class RunManager {
       try {
         const result = await explore({
           test,
-          model,
+          decider: new AiDecider(model, {
+            promptVariant: this.opts.config.promptVariant,
+            requireReason: model.requireReason ?? s.requireReason,
+            streamReplies: true,
+          }),
           runId,
           signal: run.abort.signal,
           screenshotDir: join(dir, "shots"),
           channel: s.channel || undefined,
           headed,
-          promptVariant: this.opts.config.promptVariant,
           maxSnapshotTokens: this.opts.config.maxSnapshotTokens,
           maxActionsPerStep: s.maxActionsPerStep,
           maxFailuresInARow: s.maxFailuresInARow,
           navigationTimeout: s.pageLoadTimeout * 1000,
-          requireReason: model.requireReason ?? s.requireReason,
           runsDir: this.ws.runsDir(testId),
           onEvent: push,
-          streamReplies: true,
           pauseAfterStep: stepByStep ? () => this.pause(run) : undefined,
         });
         writeFileSync(join(dir, "trace.json"), JSON.stringify(result.trace, null, 2) + "\n");
