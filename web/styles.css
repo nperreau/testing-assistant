@@ -487,3 +487,30 @@ details.thought pre {
 .squash-case details { margin-top: 6px; }
 .squash-case summary { cursor: pointer; color: var(--muted); }
 .squash-steps { margin: 6px 0; padding-left: 22px; font-size: 13px; display: flex; flex-direction: column; gap: 3px; }
+
+/* settings → models */
+.models-head { display: flex; align-items: center; gap: 12px; }
+.models-head h4 { margin: 8px 0; }
+.models-empty { border: 1px dashed var(--border); border-radius: 10px; padding: 18px; text-align: center; color: var(--muted); }
+.profiles { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.profile-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; gap: 10px; align-items: flex-start; }
+.profile-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.profile-title { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.profile-title .muted { overflow-wrap: anywhere; }
+.profile-problem { color: var(--warn); }
+.profile-actions { display: flex; gap: 2px; align-items: center; flex: none; }
+.caps { display: flex; gap: 6px; flex-wrap: wrap; }
+.cap { font-size: 12px; border-radius: 999px; padding: 2px 9px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); display: inline-flex; gap: 5px; align-items: center; font-family: inherit; }
+.cap.yes { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.cap.no { text-decoration: line-through; opacity: .7; }
+.cap.unknown { border-style: dashed; background: transparent; }
+.caps.edit .cap { cursor: pointer; padding: 4px 10px; font-size: 13px; }
+.cap-state { font-weight: 600; }
+.caps-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.profile-edit h4 { margin-top: 16px; }
+.profile-edit .segmented { align-self: flex-start; }
+.pick-list { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; max-height: 50vh; overflow: auto; }
+.pick-group-name { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; }
+.pick-row { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; border: 0; background: transparent; color: var(--text); padding: 6px 8px; border-radius: 6px; cursor: pointer; font: inherit; }
+.pick-row:hover:not(:disabled) { background: var(--panel-2); }
+.pick-row:disabled { cursor: default; opacity: .7; }

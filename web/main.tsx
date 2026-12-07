@@ -1,11 +1,11 @@
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./styles.css";
-import { api, ApiError, type ModelChoice, type ProviderModels, type PublicSettings, type RunMeta, type RunOptions, type TestDto, type TestSummary } from "./api.ts";
+import { api, ApiError, type ProviderModels, type PublicSettings, type RunMeta, type RunOptions, type TestDto, type TestSummary } from "./api.ts";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Editor, draftFromTest, draftToSave, type Draft } from "./components/Editor.tsx";
 import { Chat } from "./components/Chat.tsx";
-import { SettingsDialog } from "./components/Settings.tsx";
+import { SettingsDialog, type SettingsTab } from "./components/Settings.tsx";
 import { SquashImport } from "./components/SquashImport.tsx";
 
 interface AppState {
@@ -21,7 +21,8 @@ function App() {
   const [test, setTest] = useState<TestDto | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [models, setModels] = useState<ProviderModels[] | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Open settings: on which tab, and whether to start adding a model. */
+  const [settingsOpen, setSettingsOpen] = useState<{ tab?: SettingsTab; addModel?: boolean } | null>(null);
   const [squashOpen, setSquashOpen] = useState(false);
   const [toast, setToast] = useState<{ kind: "error" | "info"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -168,14 +169,14 @@ function App() {
     }
   };
 
-  const run = async (choice: ModelChoice, opts: RunOptions): Promise<RunMeta | null> => {
+  const run = async (profileId: string, opts: RunOptions): Promise<RunMeta | null> => {
     if (!selected) return null;
     if (dirty && !(await save())) {
       notify("error", "Fix the test before running it (see the message under the editor).");
       return null;
     }
     try {
-      const meta = await api.startRun(selected, choice, opts);
+      const meta = await api.startRun(selected, profileId, opts);
       setState((s) => (s ? { ...s, activeRun: meta } : s));
       return meta;
     } catch (e) {
@@ -204,7 +205,7 @@ function App() {
         onRename={rename}
         onDuplicate={(id) => void duplicate(id)}
         onDelete={(id) => void remove(id)}
-        onSettings={() => setSettingsOpen(true)}
+        onSettings={() => setSettingsOpen({})}
         onImportSquash={() => setSquashOpen(true)}
       />
       {test && draft ? (
@@ -229,7 +230,8 @@ function App() {
             models={models}
             activeRun={state.activeRun}
             onRefreshModels={refreshModels}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => setSettingsOpen({})}
+            onAddModel={() => setSettingsOpen({ tab: "models", addModel: true })}
             onSettingsChanged={(s) => setState((st) => (st ? { ...st, settings: s } : st))}
             onRun={run}
             onRunClosed={onRunClosed}
@@ -245,10 +247,13 @@ function App() {
       {settingsOpen && (
         <SettingsDialog
           settings={state.settings}
-          onClose={() => setSettingsOpen(false)}
+          models={models}
+          initialTab={settingsOpen.tab}
+          startAdding={settingsOpen.addModel}
+          onClose={() => setSettingsOpen(null)}
           onSaved={(s) => {
             setState((st) => (st ? { ...st, settings: s } : st));
-            setSettingsOpen(false);
+            setSettingsOpen(null);
             refreshModels();
             notify("info", "Settings saved");
           }}

@@ -2,7 +2,9 @@
  * Talking to the local server. Every call carries the session token from the page.
  */
 import type { UiEvent } from "../src/server/runs.ts";
-import type { ModelChoice, ProviderModels, PublicSettings, Settings } from "../src/server/settings.ts";
+import type { Profile, ProviderModels, PublicSettings, Settings } from "../src/server/settings.ts";
+import type { ModelInfo } from "../src/server/profiles.ts";
+import type { TestResult } from "../src/server/capabilities.ts";
 import type { RunMeta, SaveTest, TestDto, TestSummary } from "../src/server/workspace.ts";
 import type { Trace } from "../src/trace/trace.schema.ts";
 import type { DecisionLogEntry } from "../src/llm/log.ts";
@@ -11,10 +13,8 @@ import type { ImportedTest } from "../src/squash/convert.ts";
 import type { SquashImportResult } from "../src/server/workspace.ts";
 import type { BrowserOption, InstallState } from "../src/browser/browsers.ts";
 
-export type { BrowserOption, InstallState, ImportedTest, SquashImportResult, StepDraft, UiEvent, ModelChoice, ProviderModels, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
+export type { BrowserOption, InstallState, ImportedTest, SquashImportResult, StepDraft, UiEvent, ModelInfo, Profile, ProviderModels, TestResult, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
 export type Provider = PublicSettings["providers"][number];
-/** "default" sends no reasoning switch: the model does what it normally does. */
-export type ReasoningChoice = "default" | "on" | "off";
 export interface SquashConnectInput {
   url: string;
   auth: "token" | "basic";
@@ -37,7 +37,6 @@ export type SquashImported = {
 
 export interface RunOptions {
   headed: boolean;
-  reasoning: ReasoningChoice;
   /** Pause after each step until Continue is pressed. */
   stepByStep?: boolean;
 }
@@ -75,8 +74,14 @@ export const api = {
   checkProvider: (provider: Provider, apiKey?: string) => call<ProviderModels>("POST", "providers/check", { provider, apiKey }),
   saveSettings: (settings: Settings, apiKeys: Record<string, string>) => call<PublicSettings>("PUT", "settings", { settings, apiKeys }),
   /** Turns pasted text into a draft of steps (not saved). Can take a while on local models. */
-  draftSteps: (text: string, choice: ModelChoice, baseURL: string | undefined, signal?: AbortSignal) =>
-    call<StepDraft & { warnings: string[] }>("POST", "draft-steps", { text, ...choice, baseURL }, signal),
+  draftSteps: (text: string, profileId: string, baseURL: string | undefined, signal?: AbortSignal) =>
+    call<StepDraft & { warnings: string[] }>("POST", "draft-steps", { text, profileId, baseURL }, signal),
+  /** What a provider's model can do, as its server reports it. */
+  describeModel: (providerId: string, model: string) => call<ModelInfo>("POST", "models/describe", { providerId, model }),
+  /** One real request: does it reason, does the server enforce the JSON schema. */
+  testModel: (providerId: string, model: string, signal?: AbortSignal) => call<TestResult>("POST", "models/test", { providerId, model }, signal),
+  /** Adds (and saves) a profile for a provider's model. */
+  addProfile: (providerId: string, model: string) => call<{ settings: PublicSettings; profileId: string }>("POST", "profiles", { providerId, model }),
   connectProvider: (url: string, name?: string, apiKey?: string) =>
     call<{ settings: PublicSettings; providerId: string; models: { id: string; detail?: string }[]; suggestedModel?: string }>(
       "POST",
@@ -105,8 +110,8 @@ export const api = {
   duplicateTest: (id: string) => call<{ id: string }>("POST", `tests/${t(id)}/duplicate`),
 
   runs: (testId: string) => call<RunMeta[]>("GET", `tests/${t(testId)}/runs`),
-  startRun: (testId: string, choice: ModelChoice, opts: RunOptions) =>
-    call<RunMeta>("POST", `tests/${t(testId)}/runs`, { ...choice, ...opts }),
+  startRun: (testId: string, profileId: string, opts: RunOptions) =>
+    call<RunMeta>("POST", `tests/${t(testId)}/runs`, { profileId, ...opts }),
   stopRun: (testId: string, runId: string) => call<{ stopped: boolean }>("POST", `tests/${t(testId)}/runs/${t(runId)}/stop`),
   /** Lets a paused step-by-step run go on; `toEnd` stops the pausing. */
   continueRun: (testId: string, runId: string, toEnd = false) =>

@@ -22,7 +22,8 @@ import { EndpointError } from "../llm/endpoint.ts";
 import { ModelError } from "../llm/types.ts";
 import { TestFileError } from "../testfile.ts";
 import { Busy, type RunManager } from "./runs.ts";
-import { ConnectError, connectLink, listModels, modelFor, ProviderSchema, SQUASH_SECRET_ENV, type SettingsStore } from "./settings.ts";
+import { ConnectError, connectLink, listModels, modelFor, ProviderSchema, SQUASH_SECRET_ENV, UnknownProfile, type ModelChoice, type SettingsStore } from "./settings.ts";
+import { describeModel, testModel } from "./capabilities.ts";
 import { checkConnection, normalizeSquashUrl, parseTestCaseRefs, SquashClient, SquashError } from "../squash/client.ts";
 import { importTestCase, type ImportOptions } from "../squash/convert.ts";
 import { NotFound, ValidationError, type Workspace } from "./workspace.ts";
@@ -156,6 +157,29 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       return json(res, 200, await Promise.all(enabled.map((p) => listModels(p))));
     }
 
+    // What a provider's model can do, as its server reports it.
+    if (a === "models" && b === "describe" && method === "POST") {
+      const body = (await readJson(req)) as { providerId?: string; model?: string };
+      return json(res, 200, await describeModel(providerOf(body.providerId), modelOf(body.model)));
+    }
+
+    // One real request to see whether the model reasons and the server enforces the JSON schema.
+    if (a === "models" && b === "test" && method === "POST") {
+      const body = (await readJson(req)) as { providerId?: string; model?: string };
+      const gone = new AbortController();
+      res.on("close", () => {
+        if (!res.writableEnded) gone.abort();
+      });
+      return json(res, 200, await testModel(providerOf(body.providerId), modelOf(body.model), gone.signal));
+    }
+
+    // Adds a profile for a provider's model, with what its server reports about it.
+    if (a === "profiles" && !b && method === "POST") {
+      const body = (await readJson(req)) as { providerId?: string; model?: string };
+      const info = await describeModel(providerOf(body.providerId), modelOf(body.model));
+      return json(res, 201, settings.addProfile(body.providerId!, body.model!, info));
+    }
+
     if (a === "providers" && b === "check" && method === "POST") {
       const body = (await readJson(req)) as { provider: unknown; apiKey?: string };
       return json(res, 200, await listModels(ProviderSchema.parse(body.provider), 6000, body.apiKey));
@@ -167,13 +191,12 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
     }
 
     if (a === "draft-steps" && method === "POST") {
-      const body = (await readJson(req)) as { text?: string; providerId?: string; model?: string; baseURL?: string };
+      const body = (await readJson(req)) as { text?: string; profileId?: string; providerId?: string; model?: string; baseURL?: string };
       const text = (body.text ?? "").trim();
       if (!text) throw new HttpError(400, "paste the text to turn into steps");
       if (text.length > MAX_DRAFT_TEXT) throw new HttpError(400, `the text is too long (${text.length} characters, at most ${MAX_DRAFT_TEXT})`);
-      if (!body.providerId || !body.model) throw new HttpError(400, "choose a model first");
       const warnings: string[] = [];
-      const model = modelFor({ providerId: body.providerId, model: body.model }, settings.get(), (w) => warnings.push(w), (sel) => ({
+      const { model } = modelFor(choiceOf(body), settings.get(), (w) => warnings.push(w), (sel) => ({
         ...sel,
         ...draftBudget(text, sel),
       }));
@@ -231,17 +254,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       if (b && c === "runs") {
         if (!d && method === "GET") return json(res, 200, ws.runs(b));
         if (!d && method === "POST") {
-          const body = (await readJson(req)) as {
-            providerId?: string;
-            model?: string;
-            headed?: boolean;
-            reasoning?: unknown;
-            stepByStep?: boolean;
-          };
-          if (!body.providerId || !body.model) throw new HttpError(400, "choose a model first");
-          const reasoning = body.reasoning === undefined || body.reasoning === "default" ? undefined : body.reasoning;
-          if (reasoning !== undefined && reasoning !== "on" && reasoning !== "off") throw new HttpError(400, "reasoning must be on, off or default");
-          return json(res, 201, runs.start(b, { providerId: body.providerId, model: body.model }, !!body.headed, reasoning, !!body.stepByStep));
+          const body = (await readJson(req)) as { profileId?: string; providerId?: string; model?: string; headed?: boolean; stepByStep?: boolean };
+          return json(res, 201, runs.start(b, choiceOf(body), !!body.headed, !!body.stepByStep));
         }
         if (d && e === "stop" && method === "POST") return json(res, 200, { stopped: runs.stop(d) });
         if (d && e === "continue" && method === "POST") {
@@ -270,6 +284,24 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       }
     }
     throw new HttpError(404, `no route for ${method} ${path}`);
+  }
+
+  /** A profile, or (tests) the scripted model with its decisions file. */
+  function choiceOf(body: { profileId?: unknown; providerId?: unknown; model?: unknown }): ModelChoice {
+    if (typeof body.profileId === "string" && body.profileId) return { profileId: body.profileId };
+    if (body.providerId === "scripted" && typeof body.model === "string" && body.model) return { providerId: "scripted", model: body.model };
+    throw new HttpError(400, "choose a model first");
+  }
+
+  function providerOf(id: string | undefined) {
+    const p = settings.get().providers.find((x) => x.id === id);
+    if (!p) throw new HttpError(400, `unknown provider "${id ?? ""}"`);
+    return p;
+  }
+
+  function modelOf(model: string | undefined): string {
+    if (!model) throw new HttpError(400, "choose a model");
+    return model;
   }
 
   function squashClient(): SquashClient {
@@ -376,7 +408,7 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       const status =
         e instanceof HttpError ? e.status
         : e instanceof NotFound ? 404
-        : e instanceof ValidationError || e instanceof ZodError || e instanceof TestFileError || e instanceof ConnectError || e instanceof EndpointError || e instanceof ConfigError ? 400
+        : e instanceof ValidationError || e instanceof ZodError || e instanceof TestFileError || e instanceof ConnectError || e instanceof UnknownProfile || e instanceof EndpointError || e instanceof ConfigError ? 400
         : e instanceof Busy ? 409
         : e instanceof ModelError || e instanceof ProviderError || e instanceof SquashError ? 502
         : 500;

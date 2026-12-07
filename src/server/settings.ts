@@ -11,6 +11,7 @@ import { ScriptedModel } from "../llm/backends/scripted.ts";
 import type { DecisionModel } from "../llm/types.ts";
 import { normalizeOpenAiEndpoint } from "../llm/endpoint.ts";
 import { readEnvFile, writeEnvValue } from "./envfile.ts";
+import { CAPABILITIES, newProfileId, OLLAMA_DEFAULT_CONTEXT, prefill, profileName, type CapabilityName } from "./profiles.ts";
 
 export const ProviderSchema = z.object({
   id: z.string().regex(/^[a-z0-9-]+$/),
@@ -18,15 +19,52 @@ export const ProviderSchema = z.object({
   kind: z.enum(["ollama", "openai-compatible"]),
   endpoint: z.string().min(1),
   enabled: z.boolean(),
-  /** Ollama only: context window per request. */
+  /** Ollama only: context window per request. Old settings; profiles have their own now. */
   contextLength: z.number().int().positive().optional(),
   /** openai-compatible: the environment variable holding the key. */
   apiKeyEnv: z.string().optional(),
 });
 export type Provider = z.infer<typeof ProviderSchema>;
 
+const CapabilitySchema = z.object({ value: z.enum(["yes", "no", "unknown"]), source: z.enum(["server", "test", "you"]).optional() });
+
+export const ModelInfoSchema = z.object({
+  capabilities: z.object(Object.fromEntries(CAPABILITIES.map((k) => [k, CapabilitySchema.optional()])) as Record<CapabilityName, z.ZodOptional<typeof CapabilitySchema>>).default({}),
+  contextMax: z.number().int().positive().optional(),
+  contextLoaded: z.number().int().positive().optional(),
+  detail: z.string().optional(),
+});
+
+/**
+ * A model from a provider plus the settings to run it with. Settings left out use the
+ * "Model behavior" defaults.
+ */
+export const ProfileSchema = z.object({
+  id: z.string().regex(/^[a-z0-9-]+$/),
+  name: z.string().trim().min(1),
+  providerId: z.string().min(1),
+  model: z.string().min(1),
+  info: ModelInfoSchema.prefault({}),
+  /** Reasoning models: think before answering, or not ("default" sends no switch). */
+  reasoning: z.enum(["default", "on", "off"]).default("default"),
+  /** Vision models (not used yet): when to send a screenshot of the page. */
+  screenshots: z.enum(["off", "on-request", "always"]).default("off"),
+  /** Context window per request (sent to Ollama; other servers set it when loading the model). */
+  contextLength: z.number().int().positive().optional(),
+  maxTokens: z.number().int().positive().optional(),
+  reasoningMaxTokens: z.number().int().positive().optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  json: JsonStrategy.optional(),
+  requireReason: z.boolean().optional(),
+});
+export type Profile = z.infer<typeof ProfileSchema>;
+
 export const SettingsSchema = z.object({
   providers: z.array(ProviderSchema),
+  /** The models the run pickers offer, in this order. */
+  profiles: z.array(ProfileSchema).default([]),
+  lastProfileId: z.string().optional(),
+  /** Before profiles: the last model run. Only read to make the first profile. */
   lastModel: z.object({ providerId: z.string(), model: z.string() }).optional(),
   json: JsonStrategy.default("auto"),
   temperature: z.number().min(0).max(2).default(0),
@@ -88,8 +126,15 @@ export class SettingsStore {
 
   private read(): Settings {
     if (existsSync(this.file)) {
-      const parsed = SettingsSchema.safeParse(JSON.parse(readFileSync(this.file, "utf8")));
-      if (parsed.success) return parsed.data;
+      const raw = JSON.parse(readFileSync(this.file, "utf8")) as { profiles?: unknown };
+      const parsed = SettingsSchema.safeParse(raw);
+      if (parsed.success) {
+        if (Array.isArray(raw.profiles)) return parsed.data;
+        // Settings from before profiles: the last model run becomes the first profile.
+        const s = migrateToProfiles(parsed.data);
+        writeFileSync(this.file, JSON.stringify(s, null, 2) + "\n");
+        return s;
+      }
     }
     return SettingsSchema.parse({ providers: DEFAULT_PROVIDERS });
   }
@@ -130,6 +175,11 @@ export class SettingsStore {
       if (ids.has(p.id)) throw new Error(`two providers have the id "${p.id}"`);
       ids.add(p.id);
     }
+    const profileIds = new Set<string>();
+    for (const p of s.profiles) {
+      if (profileIds.has(p.id)) throw new Error(`two models have the id "${p.id}"`);
+      profileIds.add(p.id);
+    }
     for (const [id, key] of Object.entries(apiKeys)) {
       const p = s.providers.find((x) => x.id === id);
       if (!p || p.kind !== "openai-compatible") continue;
@@ -143,10 +193,42 @@ export class SettingsStore {
     return this.public();
   }
 
-  setLastModel(providerId: string, model: string) {
-    this.settings = { ...this.settings, lastModel: { providerId, model } };
+  setLastProfile(id: string) {
+    this.settings = { ...this.settings, lastProfileId: id };
     writeFileSync(this.file, JSON.stringify(this.settings, null, 2) + "\n");
   }
+
+  /** Adds a profile for a provider's model (named after the model) and saves it. */
+  addProfile(providerId: string, model: string, info: Profile["info"]): { settings: PublicSettings; profileId: string } {
+    const current = this.settings;
+    if (!current.providers.some((p) => p.id === providerId)) throw new Error(`unknown provider "${providerId}"`);
+    const name = uniqueName(profileName(model), current.profiles);
+    const profile = prefill(ProfileSchema.parse({ id: newProfileId(name, current.profiles.map((p) => p.id)), name, providerId, model, info }), undefined, info);
+    const settings = this.save({ ...current, profiles: [...current.profiles, profile] });
+    return { settings, profileId: profile.id };
+  }
+}
+
+function uniqueName(name: string, profiles: Profile[]): string {
+  let n = name;
+  for (let i = 2; profiles.some((p) => p.name === n); i++) n = `${name} (${i})`;
+  return n;
+}
+
+/** Settings from before profiles: one profile for the last model run, so the pickers aren't empty. */
+export function migrateToProfiles(s: Settings): Settings {
+  const last = s.lastModel;
+  const provider = last && s.providers.find((p) => p.id === last.providerId);
+  if (!last || !provider) return { ...s, profiles: [] };
+  const name = profileName(last.model);
+  const profile = ProfileSchema.parse({
+    id: newProfileId(name, []),
+    name,
+    providerId: provider.id,
+    model: last.model,
+    ...(provider.kind === "ollama" && provider.contextLength ? { contextLength: provider.contextLength } : {}),
+  });
+  return { ...s, profiles: [profile], lastProfileId: profile.id };
 }
 
 // ---------- discovering models ----------
@@ -302,9 +384,56 @@ export async function connectLink(store: SettingsStore, link: string, name?: str
 
 // ---------- building a model for a run ----------
 
-export interface ModelChoice {
-  providerId: string;
+/** Run with a profile, or (tests) with the scripted fake model and a decisions file. */
+export type ModelChoice = { profileId: string } | { providerId: "scripted"; model: string };
+
+/** What a run actually used: the profile with its defaults filled in. Kept with the run. */
+export interface ResolvedProfile {
+  profileId: string;
+  name: string;
+  provider: string;
   model: string;
+  reasoning?: "on" | "off";
+  maxTokens: number;
+  temperature: number;
+  json: Settings["json"];
+  contextLength?: number;
+  requireReason: boolean;
+}
+
+export function findProfile(settings: Settings, id: string): Profile {
+  const p = settings.profiles.find((x) => x.id === id);
+  if (!p) throw new UnknownProfile(`there is no model "${id}" in the settings (was it removed?)`);
+  return p;
+}
+
+export class UnknownProfile extends Error {}
+
+/** A profile's settings with the "Model behavior" defaults filled in. */
+export function resolveProfile(profile: Profile, settings: Settings): ResolvedProfile {
+  const provider = settings.providers.find((x) => x.id === profile.providerId);
+  // A model known not to reason gets no switch (some servers reject it).
+  const canReason = profile.info.capabilities.reasoning?.value !== "no";
+  const reasoning = profile.reasoning !== "default" && canReason ? profile.reasoning : undefined;
+  const maxTokens = profile.maxTokens ?? settings.maxTokens;
+  return {
+    profileId: profile.id,
+    name: profile.name,
+    provider: provider?.name ?? profile.providerId,
+    model: profile.model,
+    ...(reasoning ? { reasoning } : {}),
+    maxTokens: reasoning === "on" ? Math.max(maxTokens, profile.reasoningMaxTokens ?? settings.reasoningMaxTokens) : maxTokens,
+    temperature: profile.temperature ?? settings.temperature,
+    json: profile.json ?? settings.json,
+    ...(provider?.kind === "ollama" ? { contextLength: profile.contextLength ?? provider.contextLength ?? OLLAMA_DEFAULT_CONTEXT } : {}),
+    requireReason: profile.requireReason ?? settings.requireReason,
+  };
+}
+
+export interface BuiltModel {
+  model: DecisionModel;
+  /** Absent for the scripted model. */
+  resolved?: ResolvedProfile;
 }
 
 export function modelFor(
@@ -312,24 +441,35 @@ export function modelFor(
   settings: Settings,
   onWarning: (m: string) => void,
   /** Per-use changes, e.g. a larger output budget for writing steps. */
-  override: (sel: ModelSelection, p: Provider) => ModelSelection = (sel) => sel,
-): DecisionModel {
+  override: (sel: ModelSelection) => ModelSelection = (sel) => sel,
+): BuiltModel {
   // Test hook: the scripted fake model, e.g. { providerId: "scripted", model: "path/to/decisions.json" }.
-  if (choice.providerId === "scripted") return new ScriptedModel(choice.model);
-  const p = settings.providers.find((x) => x.id === choice.providerId);
-  if (!p) throw new Error(`unknown provider "${choice.providerId}"`);
+  if ("providerId" in choice) return { model: new ScriptedModel(choice.model) };
+  const profile = findProfile(settings, choice.profileId);
+  if (profile.providerId === "scripted") return { model: withId(new ScriptedModel(profile.model), profile.name), resolved: resolveProfile(profile, settings) };
+  const p = settings.providers.find((x) => x.id === profile.providerId);
+  if (!p) throw new UnknownProfile(`the model "${profile.name}" uses a provider that was removed`);
+  if (!p.enabled) throw new UnknownProfile(`the model "${profile.name}" uses ${p.name}, which is turned off in the settings`);
+  const r = resolveProfile(profile, settings);
   const sel = override({
     provider: p.kind === "ollama" ? "ollama" : "openai-compatible",
     endpoint: p.endpoint,
-    model: choice.model,
-    json: settings.json,
-    temperature: settings.temperature,
-    maxTokens: settings.maxTokens,
-    contextLength: p.contextLength,
+    model: profile.model,
+    json: r.json,
+    temperature: r.temperature,
+    maxTokens: r.maxTokens,
+    contextLength: r.contextLength,
     apiKeyEnv: p.apiKeyEnv,
-  }, p);
-  const m = createModel(sel, ConfigSchema.parse({}), { onWarning });
-  // Name runs after the provider the user knows, not the backend preset.
-  Object.defineProperty(m, "id", { value: `${p.name} · ${choice.model}` });
+    reasoning: r.reasoning,
+  });
+  const config = ConfigSchema.parse({});
+  const m = createModel(sel, config, { onWarning });
+  // Runs are named after the profile the user picked.
+  return { model: withId(m, profile.name, r.requireReason), resolved: r };
+}
+
+function withId(m: DecisionModel, id: string, requireReason?: boolean): DecisionModel {
+  Object.defineProperty(m, "id", { value: id });
+  if (requireReason !== undefined) Object.defineProperty(m, "requireReason", { value: requireReason });
   return m;
 }

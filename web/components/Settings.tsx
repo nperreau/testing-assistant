@@ -1,10 +1,16 @@
 import { useState } from "react";
 import { api, type Provider, type ProviderModels, type PublicSettings, type Settings } from "../api.ts";
 import { BrowserPicker } from "./BrowserPicker.tsx";
+import { ModelsPanel } from "./Models.tsx";
 import { Modal } from "./Modal.tsx";
 
 interface Props {
   settings: PublicSettings;
+  /** The providers' model lists, for adding models (null while looking). */
+  models: ProviderModels[] | null;
+  initialTab?: SettingsTab;
+  /** Open Models on "Add a model". */
+  startAdding?: boolean;
   onClose(): void;
   onSaved(s: PublicSettings): void;
   onError(e: unknown): void;
@@ -12,11 +18,12 @@ interface Props {
 
 const TABS = [
   { id: "appearance", label: "Appearance" },
+  { id: "models", label: "Models" },
   { id: "providers", label: "AI providers" },
   { id: "behavior", label: "Model behavior" },
   { id: "browser", label: "Browser" },
 ] as const;
-type Tab = (typeof TABS)[number]["id"];
+export type SettingsTab = (typeof TABS)[number]["id"];
 
 const THEMES: { id: Settings["theme"]; label: string; hint: string }[] = [
   { id: "system", label: "System", hint: "Follow this computer" },
@@ -24,12 +31,12 @@ const THEMES: { id: Settings["theme"]; label: string; hint: string }[] = [
   { id: "dark", label: "Dark", hint: "Always dark" },
 ];
 
-export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
+export function SettingsDialog({ settings, models, initialTab, startAdding, onClose, onSaved, onError }: Props) {
   const [s, setS] = useState<PublicSettings>(structuredClone(settings));
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [checks, setChecks] = useState<Record<string, ProviderModels | "checking">>({});
   const [saving, setSaving] = useState(false);
-  const [tab, setTab] = useState<Tab>("appearance");
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? "appearance");
 
   const setProvider = (id: string, patch: Partial<Provider>) =>
     setS({ ...s, providers: s.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)) });
@@ -103,11 +110,21 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
           </div>
         </section>
 
+        <section className="settings-panel" role="tabpanel" id="settings-panel-models" aria-labelledby="settings-tab-models" hidden={tab !== "models"}>
+          <ModelsPanel
+            settings={s}
+            profiles={s.profiles}
+            onChange={(profiles) => setS((cur) => ({ ...cur, profiles }))}
+            models={models}
+            startAdding={startAdding}
+            onError={onError}
+          />
+        </section>
+
         <section className="settings-panel" role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden={tab !== "providers"}>
           <h4>AI providers</h4>
           <p className="muted small">
-            Turn on the servers you use. The model list in the chat shows every model they offer, so you can switch models per run.
-            Ollama is called through its native API (its OpenAI-style endpoint cuts long prompts to 2048 tokens).
+            Turn on the servers you use, then add the models you want to run from them in Models. Ollama is called through its native API (its OpenAI-style endpoint cuts long prompts to 2048 tokens).
           </p>
           <div className="providers">
             {s.providers.map((p) => {
@@ -137,18 +154,7 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
                         <span>{p.kind === "ollama" ? "Endpoint" : "API link (any form: localhost:1234, …/v1, …/v1/chat/completions)"}</span>
                         <input value={p.endpoint} onChange={(e) => setProvider(p.id, { endpoint: e.target.value })} />
                       </label>
-                      {p.kind === "ollama" ? (
-                        <label className="field narrow">
-                          <span>Context (tokens)</span>
-                          <input
-                            type="number"
-                            min={2048}
-                            step={1024}
-                            value={p.contextLength ?? 8192}
-                            onChange={(e) => setProvider(p.id, { contextLength: Number(e.target.value) || 8192 })}
-                          />
-                        </label>
-                      ) : (
+                      {p.kind === "ollama" ? null : (
                         <label className="field">
                           <span>API key {p.hasKey && !keys[p.id] && <span className="chip ok">saved</span>}</span>
                           <input
@@ -183,6 +189,7 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
         <section className="settings-panel" role="tabpanel" id="settings-panel-behavior" aria-labelledby="settings-tab-behavior" hidden={tab !== "behavior"}>
           <div>
             <h4>Model behavior</h4>
+            <p className="muted small">Defaults for every model. In Models, a model can set its own token limits, temperature, JSON output and reason asking.</p>
             <label className="field">
               <span>JSON output</span>
               <select value={s.json} onChange={(e) => setS({ ...s, json: e.target.value as Settings["json"] })}>
@@ -201,7 +208,7 @@ export function SettingsDialog({ settings, onClose, onSaved, onError }: Props) {
                 <span>Max answer tokens</span>
                 <input type="number" min={64} step={64} value={s.maxTokens} onChange={(e) => setS({ ...s, maxTokens: Number(e.target.value) || 1024 })} />
               </label>
-              <label className="field narrow" title="Used when 🧠 Reasoning is on: the model's reasoning and its answer share this limit">
+              <label className="field narrow" title="Used when a model's reasoning is on: the reasoning and the answer share this limit">
                 <span>… with reasoning on</span>
                 <input
                   type="number"

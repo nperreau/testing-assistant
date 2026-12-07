@@ -2,10 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type DecisionLogEntry,
-  type ModelChoice,
   type ProviderModels,
   type PublicSettings,
-  type ReasoningChoice,
   type RunMeta,
   type RunOptions,
   type Trace,
@@ -14,7 +12,7 @@ import {
 import { describeAction, locatorCode, narrateAction, timeAgo } from "../describe.ts";
 import { Modal } from "./Modal.tsx";
 import { ConnectDialog } from "./Connect.tsx";
-import { CHOICE_KEY, fromKey, keyOf, modelGroups, savedChoice } from "../models.ts";
+import { CHOICE_KEY, firstRunnable, profileGroups, savedChoice } from "../models.ts";
 
 type TraceAction = Trace["steps"][number]["actions"][number];
 type ActionEvent = Extract<UiEvent, { type: "action" }>;
@@ -65,24 +63,16 @@ interface Props {
   activeRun: RunMeta | null;
   onRefreshModels(): void;
   onOpenSettings(): void;
+  /** Opens Settings → Models on "Add model". */
+  onAddModel(): void;
   onSettingsChanged(s: PublicSettings): void;
-  onRun(choice: ModelChoice, opts: RunOptions): Promise<RunMeta | null>;
+  onRun(profileId: string, opts: RunOptions): Promise<RunMeta | null>;
   onRunClosed(): void;
   onError(e: unknown): void;
 }
 
 const ADD_LINK = "__add_link__";
-const REASONING_KEY = "testing-assistant.reasoning";
-const REASONING_NEXT: Record<ReasoningChoice, ReasoningChoice> = { default: "on", on: "off", off: "default" };
-const REASONING_HELP: Record<ReasoningChoice, string> = {
-  default: "Reasoning: the model's default (nothing is sent). Click to turn it on.",
-  on: "Reasoning on: reasoning models think before each answer. Slower and uses more tokens; can help on tricky pages. Click to turn it off.",
-  off: "Reasoning off: reasoning models answer straight away. Faster. Click to go back to the model's default.",
-};
-function savedReasoning(): ReasoningChoice {
-  const v = localStorage.getItem(REASONING_KEY);
-  return v === "on" || v === "off" ? v : "default";
-}
+const ADD_MODEL = "__add_model__";
 
 export function Chat(props: Props) {
   const { testId, settings, models, activeRun } = props;
@@ -94,18 +84,13 @@ export function Chat(props: Props) {
   /** What the run is busy with right now (live only, never saved). */
   const [activity, setActivity] = useState<ActivityEvent | null>(null);
   const [live, setLive] = useState(false);
-  // The picked model stays picked across tests and reloads (falls back to the last model run).
+  // The picked model profile stays picked across tests and reloads (falls back to the last one run).
   const [choice, setChoiceState] = useState<string>(() => savedChoice(settings));
   const setChoice = (k: string) => {
     setChoiceState(k);
     if (k) localStorage.setItem(CHOICE_KEY, k);
   };
   const [headed, setHeaded] = useState(settings.headed);
-  const [reasoning, setReasoningState] = useState<ReasoningChoice>(savedReasoning);
-  const setReasoning = (r: ReasoningChoice) => {
-    setReasoningState(r);
-    localStorage.setItem(REASONING_KEY, r);
-  };
   const [starting, setStarting] = useState(false);
   /** The event whose screenshot is open. */
   const [imageAt, setImageAt] = useState<number | null>(null);
@@ -180,26 +165,19 @@ export function Chat(props: Props) {
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [events, thinking, activity]);
 
-  // Pick a default model once the list arrives.
-  const options = useMemo(() => modelGroups(models, settings), [models, settings]);
-  // A model chosen through "Add an API link" waits until the refreshed list contains it.
-  const pinned = useRef<string | null>(null);
+  // The model profiles from Settings → Models; fall back to the first one when the saved one is gone.
+  const options = useMemo(() => profileGroups(models, settings), [models, settings]);
   useEffect(() => {
-    const all = options.flatMap((g) => g.items.map((i) => i.key));
-    if (pinned.current) {
-      if (all.includes(pinned.current)) {
-        setChoice(pinned.current);
-        pinned.current = null;
-      }
-      return;
-    }
-    if (all.length && !all.includes(choice)) setChoice(all[0]!);
-  }, [options, choice]);
+    if (!settings.profiles.some((p) => p.id === choice)) setChoice(firstRunnable(options));
+  }, [options, choice, settings.profiles]);
+  const picked = options.flatMap((g) => g.items).find((i) => i.id === choice);
+  // Providers that the profiles use and that don't answer.
+  const providerErrors = (models ?? []).filter((m) => !m.ok && settings.profiles.some((p) => p.providerId === m.providerId));
 
   const start = async (stepByStep = false) => {
     if (!choice) return;
     setStarting(true);
-    const meta = await props.onRun(fromKey(choice), { headed, reasoning, stepByStep });
+    const meta = await props.onRun(choice, { headed, stepByStep });
     setStarting(false);
     // A server started before step by step existed ignores the option (the page can be newer than
     // the server with --dev): say so instead of running straight through.
@@ -243,7 +221,7 @@ export function Chat(props: Props) {
       <header className="chat-head">
         <div>
           <h2>Assistant</h2>
-          <span className="muted small">
+          <span className="muted small" title={meta?.profile ? profileSummary(meta.profile) : undefined}>
             {meta
               ? `${meta.model} · ${timeAgo(meta.startedAt)}${meta.reasoning ? ` · reasoning ${meta.reasoning}` : ""}${meta.stepByStep ? " · step by step" : ""}`
               : "Explores the site and reports each action it finds"}
@@ -308,24 +286,24 @@ export function Chat(props: Props) {
           <select
             className="model-select"
             value={choice}
-            onChange={(e) => (e.target.value === ADD_LINK ? setConnecting(true) : setChoice(e.target.value))}
-            disabled={models === null}
+            onChange={(e) =>
+              e.target.value === ADD_LINK ? setConnecting(true) : e.target.value === ADD_MODEL ? props.onAddModel() : setChoice(e.target.value)
+            }
             aria-label="Model"
+            title={picked?.problem}
           >
-            {models === null && <option>Looking for models…</option>}
-            {models !== null && options.every((g) => g.items.length === 0) && <option value="">No models found: open settings</option>}
-            {options.map((g) =>
-              g.items.length ? (
-                <optgroup key={g.group} label={g.group}>
-                  {g.items.map((i) => (
-                    <option key={i.key} value={i.key}>
-                      {i.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null,
-            )}
-            {models !== null && <option value={ADD_LINK}>+ Add an API link (LM Studio…)</option>}
+            {options.length === 0 && <option value="">No models yet</option>}
+            {options.map((g) => (
+              <optgroup key={g.group} label={g.group}>
+                {g.items.map((i) => (
+                  <option key={i.id} value={i.id} disabled={!!i.problem && i.id !== choice}>
+                    {i.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+            <option value={ADD_MODEL}>+ Add model…</option>
+            <option value={ADD_LINK}>+ Add an API link (LM Studio…)</option>
           </select>
           <button className="icon" title="Look for models again" onClick={props.onRefreshModels}>
             ⟳
@@ -333,18 +311,6 @@ export function Chat(props: Props) {
           <label className="check" title="Open a visible browser window while exploring">
             <input type="checkbox" checked={headed} onChange={(e) => setHeaded(e.target.checked)} aria-label="Show browser" /> Show browser
           </label>
-          <button
-            type="button"
-            className={`reasoning-btn ${reasoning}`}
-            onClick={() => setReasoning(REASONING_NEXT[reasoning])}
-            title={REASONING_HELP[reasoning]}
-            aria-label={`Reasoning: ${reasoning === "default" ? "model default" : reasoning}`}
-          >
-            <span className="brain" aria-hidden="true">
-              🧠
-            </span>
-            Reasoning <span className="state">{reasoning === "default" ? "default" : reasoning}</span>
-          </button>
           <div className="spacer" />
           {runningHere ? (
             <div className="run-controls">
@@ -375,18 +341,17 @@ export function Chat(props: Props) {
             </div>
           ) : (
             <RunButton
-              disabled={!choice || starting || running}
-              title={running ? `Another test is running (${activeRun!.testName})` : undefined}
+              disabled={!choice || !!picked?.problem || starting || running}
+              title={running ? `Another test is running (${activeRun!.testName})` : picked?.problem ? `Can't run this model: ${picked.problem}` : undefined}
               label={starting ? "Starting…" : "▶ Run"}
               onRun={(stepByStep) => void start(stepByStep)}
             />
           )}
         </div>
-        {options.filter((g) => g.error).length > 0 && (
+        {providerErrors.length > 0 && (
           <div className="muted small provider-errors">
-            {options
-              .filter((g) => g.error)
-              .map((g) => `${g.group}: ${g.error}`)
+            {providerErrors
+              .map((m) => `${settings.providers.find((p) => p.id === m.providerId)?.name ?? m.providerId}: ${m.error}`)
               .join(" · ")}{" "}
             ·{" "}
             <button className="link" onClick={props.onOpenSettings}>
@@ -402,8 +367,7 @@ export function Chat(props: Props) {
           onConnected={(r) => {
             setConnecting(false);
             props.onSettingsChanged(r.settings);
-            pinned.current = keyOf({ providerId: r.providerId, model: r.model });
-            setChoice(pinned.current);
+            setChoice(r.profileId);
             props.onRefreshModels();
           }}
         />
@@ -498,6 +462,19 @@ function RunButton({ disabled, title, label, onRun }: { disabled: boolean; title
       )}
     </div>
   );
+}
+
+/** The settings a run used, for the header's tooltip. */
+function profileSummary(p: NonNullable<RunMeta["profile"]>): string {
+  return [
+    `${p.provider} · ${p.model}`,
+    `reasoning ${p.reasoning ?? "model default"}`,
+    `max answer tokens ${p.maxTokens}`,
+    `temperature ${p.temperature}`,
+    `JSON output ${p.json}`,
+    ...(p.contextLength ? [`context ${p.contextLength}`] : []),
+    ...(p.requireReason ? ["asks for a reason"] : []),
+  ].join("\n");
 }
 
 function runLabel(r: RunMeta): string {

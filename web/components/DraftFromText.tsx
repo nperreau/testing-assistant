@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, type ProviderModels, type PublicSettings, type StepDraft } from "../api.ts";
 import { splitIntoSteps } from "../../src/agent/step-text.ts";
 import { applyDraft, isStarter } from "../apply-draft.ts";
-import { fromKey, modelGroups, savedChoice } from "../models.ts";
+import { firstRunnable, profileGroups, savedChoice } from "../models.ts";
 import type { Draft } from "./Editor.tsx";
 import { Modal } from "./Modal.tsx";
 
@@ -44,13 +44,14 @@ export function DraftFromText({ draft, settings, models, onApply, onClose }: Pro
   const [useBaseURL, setUseBaseURL] = useState(false);
   const abort = useRef<AbortController | null>(null);
 
-  const groups = useMemo(() => modelGroups(models, settings), [models, settings]);
-  const all = groups.flatMap((g) => g.items.map((i) => i.key));
+  const groups = useMemo(() => profileGroups(models, settings), [models, settings]);
+  const all = groups.flatMap((g) => g.items.map((i) => i.id));
   useEffect(() => {
-    if (all.length && !all.includes(choice)) setChoice(all[0]!);
+    if (!all.includes(choice)) setChoice(firstRunnable(groups));
   }, [all.join("|"), choice]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const provider = choice ? settings.providers.find((p) => p.id === fromKey(choice).providerId) : undefined;
+  const profile = settings.profiles.find((p) => p.id === choice);
+  const provider = profile ? settings.providers.find((p) => p.id === profile.providerId) : undefined;
   const hosted = provider && !isLocal(provider.endpoint);
   const starter = isStarter(draft.steps);
 
@@ -78,7 +79,7 @@ export function DraftFromText({ draft, settings, models, onApply, onClose }: Pro
     setWorking(true);
     abort.current = new AbortController();
     try {
-      const r = await api.draftSteps(text, fromKey(choice), draft.baseURL.trim() || undefined, abort.current.signal);
+      const r = await api.draftSteps(text, choice, draft.baseURL.trim() || undefined, abort.current.signal);
       review({ ...r, byAi: true });
     } catch (e) {
       if ((e as Error).name === "AbortError") return;
@@ -130,20 +131,17 @@ export function DraftFromText({ draft, settings, models, onApply, onClose }: Pro
           <div className="draft-row">
             <label className="field">
               <span>Model</span>
-              <select value={choice} onChange={(e) => setChoice(e.target.value)} disabled={working || models === null} aria-label="Model">
-                {models === null && <option>Looking for models…</option>}
-                {models !== null && all.length === 0 && <option value="">No models found: open settings</option>}
-                {groups.map((g) =>
-                  g.items.length ? (
-                    <optgroup key={g.group} label={g.group}>
-                      {g.items.map((i) => (
-                        <option key={i.key} value={i.key}>
-                          {i.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ) : null,
-                )}
+              <select value={choice} onChange={(e) => setChoice(e.target.value)} disabled={working} aria-label="Model">
+                {all.length === 0 && <option value="">No models yet: add one in Settings → Models</option>}
+                {groups.map((g) => (
+                  <optgroup key={g.group} label={g.group}>
+                    {g.items.map((i) => (
+                      <option key={i.id} value={i.id} disabled={!!i.problem && i.id !== choice}>
+                        {i.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
               </select>
             </label>
             <span className="muted small">{text.length ? `${text.length.toLocaleString()} characters` : ""}</span>

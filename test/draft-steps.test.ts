@@ -171,6 +171,7 @@ beforeAll(async () => {
     ...settings.get(),
     json: "prompt-only",
     providers: [{ id: "fake", name: "Fake", kind: "openai-compatible", endpoint: fakeUrl, enabled: true }],
+    profiles: [{ id: "writer", name: "Writer", providerId: "fake", model: "writer-7b" }],
   });
   const runs = new RunManager(ws, settings, { config: { promptVariant: "v1", maxSnapshotTokens: 6000 } });
   ui = await startUiServer({ ws, settings, runs, port: 0 });
@@ -199,7 +200,7 @@ describe("POST /api/draft-steps", () => {
       variables: [{ name: "PASSWORD", secret: true, value: "hunter2" }],
       skipped: [],
     });
-    const { status, data } = await post({ text: "Login as alice, password hunter2, see Welcome", providerId: "fake", model: "writer-7b" });
+    const { status, data } = await post({ text: "Login as alice, password hunter2, see Welcome", profileId: "writer" });
     expect(status).toBe(200);
     expect(data.steps).toHaveLength(3);
     expect(data.variables).toEqual([
@@ -211,11 +212,11 @@ describe("POST /api/draft-steps", () => {
   });
 
   test("bad requests and a model that never answers properly", async () => {
-    expect((await post({ text: " ", providerId: "fake", model: "writer-7b" })).status).toBe(400);
+    expect((await post({ text: " ", profileId: "writer" })).status).toBe(400);
     expect((await post({ text: "x" })).data.error).toMatch(/choose a model/);
-    expect((await post({ text: "x".repeat(100_001), providerId: "fake", model: "writer-7b" })).data.error).toMatch(/too long/);
+    expect((await post({ text: "x".repeat(100_001), profileId: "writer" })).data.error).toMatch(/too long/);
     reply = "Sure! Here are your steps: 1. go to the page";
-    const bad = await post({ text: "Open the page", providerId: "fake", model: "writer-7b" });
+    const bad = await post({ text: "Open the page", profileId: "writer" });
     expect(bad.status).toBe(502);
     expect(bad.data.error).toMatch(/no valid list of steps/);
   });

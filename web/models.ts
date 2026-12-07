@@ -1,39 +1,56 @@
 /**
- * The model picker's data, shared by the chat and the "write steps from text" dialog.
- * The picked model is remembered in localStorage, so both start on the same one.
+ * The model picker's data, shared by the chat and the "write steps from text" dialog: the
+ * profiles from Settings → Models. The picked one is remembered in localStorage, so both start on
+ * the same one.
  */
-import type { ModelChoice, ProviderModels, PublicSettings } from "./api.ts";
+import type { Profile, ProviderModels, PublicSettings } from "./api.ts";
 
-export const CHOICE_KEY = "testing-assistant.model";
+export const CHOICE_KEY = "testing-assistant.profile";
 
-export const keyOf = (c: ModelChoice) => `${c.providerId}::${c.model}`;
-
-export const fromKey = (k: string): ModelChoice => {
-  const i = k.indexOf("::");
-  return { providerId: k.slice(0, i), model: k.slice(i + 2) };
-};
-
-export interface ModelGroup {
-  group: string;
-  items: { key: string; label: string }[];
-  error?: string;
+export interface ProfileOption {
+  id: string;
+  label: string;
+  /** Why it can't run right now (provider off or removed, model gone from the server). */
+  problem?: string;
 }
 
-export function modelGroups(models: ProviderModels[] | null, settings: PublicSettings): ModelGroup[] {
-  const out: ModelGroup[] = [];
-  for (const pm of models ?? []) {
-    const p = settings.providers.find((x) => x.id === pm.providerId);
-    if (!p) continue;
-    out.push({
-      group: p.name,
-      error: pm.ok ? undefined : pm.error,
-      items: pm.models.map((m) => ({ key: keyOf({ providerId: p.id, model: m.id }), label: m.detail ? `${m.id}  (${m.detail})` : m.id })),
-    });
+export interface ProfileGroup {
+  group: string;
+  items: ProfileOption[];
+}
+
+/** Why a profile can't run, if it can't. `models` null = not looked up yet. */
+export function profileProblem(p: Profile, models: ProviderModels[] | null, settings: PublicSettings): string | undefined {
+  const provider = settings.providers.find((x) => x.id === p.providerId);
+  if (!provider) return "its provider was removed";
+  if (!provider.enabled) return `${provider.name} is off`;
+  const listed = models?.find((m) => m.providerId === p.providerId);
+  if (listed && !listed.ok) return `${provider.name}: ${listed.error}`;
+  if (listed?.ok && !listed.models.some((m) => m.id === p.model)) return `not on ${provider.name} any more`;
+  return undefined;
+}
+
+/** Profiles grouped by provider, in the order of the settings. */
+export function profileGroups(models: ProviderModels[] | null, settings: PublicSettings): ProfileGroup[] {
+  const out: ProfileGroup[] = [];
+  for (const p of settings.profiles) {
+    const provider = settings.providers.find((x) => x.id === p.providerId);
+    const group = provider?.name ?? p.providerId;
+    let g = out.find((x) => x.group === group);
+    if (!g) out.push((g = { group, items: [] }));
+    const problem = profileProblem(p, models, settings);
+    g.items.push({ id: p.id, label: problem ? `${p.name}  (${problem})` : p.name, problem });
   }
   return out;
 }
 
-/** The remembered model, else the last one run. */
+/** The remembered profile, else the last one run. */
 export function savedChoice(settings: PublicSettings): string {
-  return localStorage.getItem(CHOICE_KEY) ?? (settings.lastModel ? keyOf(settings.lastModel) : "");
+  return localStorage.getItem(CHOICE_KEY) ?? settings.lastProfileId ?? "";
+}
+
+/** The first runnable profile, for when the saved one is gone. */
+export function firstRunnable(groups: ProfileGroup[]): string {
+  const all = groups.flatMap((g) => g.items);
+  return (all.find((i) => !i.problem) ?? all[0])?.id ?? "";
 }

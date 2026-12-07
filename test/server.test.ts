@@ -236,16 +236,36 @@ describe("a run", () => {
     expect(readFileSync(join(wsDir, ".runs", "login", runId, "events.jsonl"), "utf8")).not.toContain("hunter2");
   });
 
-  test("the reasoning switch is checked and kept with the run", async () => {
+  test("a run uses a model profile, and keeps the settings it ran with", async () => {
     const decisions = join(wsDir, "..", "login.decisions.json");
-    expect((await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, reasoning: "maybe" })).status).toBe(400);
-    const { status, data } = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, reasoning: "off" });
+    const { settings } = (await api("GET", "state")).data;
+    const profile = {
+      id: "scripted-fast",
+      name: "Scripted · fast",
+      providerId: "scripted",
+      model: decisions,
+      info: { capabilities: { reasoning: { value: "yes", source: "you" } } },
+      reasoning: "off",
+      maxTokens: 512,
+    };
+    const plain = { ...settings, providers: settings.providers.map(({ hasKey: _h, ...p }: { hasKey: boolean }) => p) };
+    expect((await api("PUT", "settings", { settings: { ...plain, profiles: [profile] } })).status).toBe(200);
+
+    expect((await api("POST", "tests/login/runs", {})).status).toBe(400);
+    const gone = await api("POST", "tests/login/runs", { profileId: "no-such-model" });
+    expect(gone.status).toBe(400);
+    expect(gone.data.error).toContain("no-such-model");
+
+    const { status, data } = await api("POST", "tests/login/runs", { profileId: "scripted-fast" });
     expect(status).toBe(201);
+    expect(data.model).toBe("Scripted · fast");
     expect(data.reasoning).toBe("off");
+    expect(data.profile).toMatchObject({ profileId: "scripted-fast", reasoning: "off", maxTokens: 512, temperature: 0, json: "auto" });
     await api("POST", `tests/login/runs/${data.runId}/stop`);
     await runs.idle();
     const meta = (await api("GET", "tests/login/runs")).data.find((r: { runId: string }) => r.runId === data.runId);
-    expect(meta.reasoning).toBe("off");
+    expect(meta.profile.name).toBe("Scripted · fast");
+    expect((await api("GET", "state")).data.settings.lastProfileId).toBe("scripted-fast");
   });
 
   test("step by step pauses after each step until Continue", async () => {

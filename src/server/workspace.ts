@@ -9,6 +9,7 @@ import { z } from "zod";
 import { HttpAuthSchema, httpAuthProblem, placeholdersIn, TestFileSchema, type HttpAuth, type SquashLink } from "../testfile.ts";
 import type { ImportedTest } from "../squash/convert.ts";
 import { readEnvFile, writeEnvValue } from "./envfile.ts";
+import type { ResolvedProfile } from "./settings.ts";
 
 const ID = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -93,6 +94,8 @@ export interface RunMeta {
   error?: string;
   /** The reasoning switch the run used (absent = the model's default). */
   reasoning?: "on" | "off";
+  /** The model profile with the settings the run used (absent for runs from before profiles). */
+  profile?: ResolvedProfile;
   /** Paused after each step for the user to continue. */
   stepByStep?: true;
 }

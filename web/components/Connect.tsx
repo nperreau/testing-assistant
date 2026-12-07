@@ -4,8 +4,8 @@ import { Modal } from "./Modal.tsx";
 
 export interface ConnectResult {
   settings: PublicSettings;
-  providerId: string;
-  model: string;
+  /** The model profile made for the chosen model. */
+  profileId: string;
 }
 
 /** Paste an API link (LM Studio or any OpenAI-compatible server), check it, then pick one of its models. */
@@ -18,6 +18,20 @@ export function ConnectDialog({ onClose, onConnected }: { onClose(): void; onCon
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<{ settings: PublicSettings; providerId: string; models: { id: string; detail?: string }[] } | null>(null);
   const [model, setModel] = useState("");
+  const [adding, setAdding] = useState(false);
+
+  const use = async () => {
+    if (!found) return;
+    setAdding(true);
+    setError(null);
+    try {
+      const r = await api.addProfile(found.providerId, model);
+      onConnected(r);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setAdding(false);
+    }
+  };
 
   const connect = async () => {
     setBusy(true);
@@ -93,10 +107,14 @@ export function ConnectDialog({ onClose, onConnected }: { onClose(): void; onCon
               ))}
             </select>
           </label>
-          <p className="muted small">Models that aren't loaded yet are loaded by LM Studio on first use, which can take a while.</p>
+          <p className="muted small">
+            Models that aren't loaded yet are loaded by LM Studio on first use, which can take a while. The model is added to Settings → Models,
+            where you can change its settings.
+          </p>
+          {error && <p className="error-text">✗ {error}</p>}
           <div className="modal-actions">
-            <button className="btn primary" disabled={!model} onClick={() => onConnected({ settings: found.settings, providerId: found.providerId, model })}>
-              Use this model
+            <button className="btn primary" disabled={!model || adding} onClick={() => void use()}>
+              {adding ? "Adding…" : "Use this model"}
             </button>
           </div>
         </div>

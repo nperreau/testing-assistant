@@ -12,7 +12,6 @@ import { AiDecider } from "../agent/ai-decider.ts";
 import { explore, type ExploreEvent } from "../agent/explore.ts";
 import { SetupError } from "../browser/perform.ts";
 import { ProviderError } from "../llm/backends/openai-compatible.ts";
-import type { Reasoning } from "../llm/types.ts";
 import { loadTest, TestFileError } from "../testfile.ts";
 import { modelFor, type ModelChoice, type SettingsStore } from "./settings.ts";
 import type { RunMeta, Workspace } from "./workspace.ts";
@@ -53,11 +52,8 @@ export class RunManager {
     return this.active?.meta.status === "running" ? this.active.meta : undefined;
   }
 
-  /**
-   * `reasoning` turns reasoning on or off for reasoning models (undefined = the model's default).
-   * `stepByStep` pauses after each step until `continue` is called.
-   */
-  start(testId: string, choice: ModelChoice, headed: boolean, reasoning?: Reasoning, stepByStep = false): RunMeta {
+  /** `stepByStep` pauses after each step until `continue` is called. */
+  start(testId: string, choice: ModelChoice, headed: boolean, stepByStep = false): RunMeta {
     if (this.current) throw new Busy(`a run is already going (${this.current.testName}); stop it first`);
     const s = this.settings.get();
     const testPath = this.ws.testPath(testId);
@@ -68,12 +64,9 @@ export class RunManager {
     mkdirSync(join(dir, "shots"), { recursive: true });
 
     const warnings: string[] = [];
-    const model = modelFor(choice, s, (m) => warnings.push(m), (sel) =>
-      reasoning === "on"
-        ? { ...sel, reasoning, maxTokens: Math.max(sel.maxTokens ?? 0, s.reasoningMaxTokens) }
-        : { ...sel, reasoning },
-    );
-    if (choice.providerId !== "scripted") this.settings.setLastModel(choice.providerId, choice.model);
+    const { model, resolved } = modelFor(choice, s, (m) => warnings.push(m));
+    if ("profileId" in choice) this.settings.setLastProfile(choice.profileId);
+    const reasoning = resolved?.reasoning;
 
     const meta: RunMeta = {
       runId,
@@ -84,6 +77,7 @@ export class RunManager {
       status: "running",
       stepsTotal: test.steps.length,
       ...(reasoning ? { reasoning } : {}),
+      ...(resolved ? { profile: resolved } : {}),
       ...(stepByStep ? { stepByStep: true as const } : {}),
     };
     const run: ActiveRun = {

@@ -1,0 +1,511 @@
+/**
+ * Settings → Models: the model profiles the run pickers offer. A profile is a provider's model plus
+ * its own settings; Duplicate makes another profile of the same model with different settings.
+ * Edits go into the dialog's draft and are saved with the dialog's Save.
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, type ModelInfo, type Profile, type ProviderModels, type PublicSettings, type Settings, type TestResult } from "../api.ts";
+import {
+  CAPABILITIES,
+  CAPABILITY_LABELS,
+  capabilityOf,
+  newProfileId,
+  OLLAMA_DEFAULT_CONTEXT,
+  prefill,
+  profileName,
+  shortTokens,
+  type CapabilityName,
+  type CapabilityValue,
+} from "../../src/server/profiles.ts";
+import { profileProblem } from "../models.ts";
+
+interface Props {
+  settings: PublicSettings;
+  /** The profiles being edited (the dialog's draft). */
+  profiles: Profile[];
+  onChange(profiles: Profile[]): void;
+  /** The providers' model lists (null while looking). */
+  models: ProviderModels[] | null;
+  startAdding?: boolean;
+  onError(e: unknown): void;
+}
+
+type View = { kind: "list" } | { kind: "pick" } | { kind: "edit"; id: string; isNew: boolean };
+
+const JSON_LABELS: Record<Settings["json"], string> = {
+  auto: "Automatic (best the server supports)",
+  "native-schema": "Server enforces the schema",
+  "json-mode": "Server JSON mode",
+  "prompt-only": "Prompt only (parse the text)",
+};
+
+const SOURCE_TEXT = { server: "reported by the server", test: "seen in a test", you: "set by you" } as const;
+
+export function ModelsPanel({ settings, profiles, onChange, models, startAdding, onError }: Props) {
+  const [view, setView] = useState<View>(startAdding ? { kind: "pick" } : { kind: "list" });
+  const editing = view.kind === "edit" ? profiles.find((p) => p.id === view.id) : undefined;
+
+  const update = (id: string, patch: Partial<Profile>) => onChange(profiles.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+
+  const add = (p: Profile) => {
+    onChange([...profiles, p]);
+    setView({ kind: "edit", id: p.id, isNew: true });
+  };
+
+  const duplicate = (p: Profile) => {
+    let name = `${p.name} (copy)`;
+    for (let i = 2; profiles.some((x) => x.name === name); i++) name = `${p.name} (copy ${i})`;
+    const copy: Profile = { ...structuredClone(p), id: newProfileId(name, profiles.map((x) => x.id)), name };
+    const at = profiles.indexOf(p) + 1;
+    onChange([...profiles.slice(0, at), copy, ...profiles.slice(at)]);
+    setView({ kind: "edit", id: copy.id, isNew: false });
+  };
+
+  const move = (i: number, by: -1 | 1) => {
+    const next = [...profiles];
+    [next[i], next[i + by]] = [next[i + by]!, next[i]!];
+    onChange(next);
+  };
+
+  if (view.kind === "pick") {
+    return <PickModel settings={settings} profiles={profiles} models={models} onCancel={() => setView({ kind: "list" })} onPicked={add} onError={onError} />;
+  }
+  if (view.kind === "edit" && editing) {
+    return (
+      <EditProfile
+        settings={settings}
+        profile={editing}
+        isNew={view.isNew}
+        onChange={(patch) => update(editing.id, patch)}
+        onDone={() => setView({ kind: "list" })}
+        onCancelNew={() => {
+          onChange(profiles.filter((p) => p.id !== editing.id));
+          setView({ kind: "list" });
+        }}
+      />
+    );
+  }
+
+  return (
+    <div>
+      <div className="models-head">
+        <h4>Models</h4>
+        <div className="spacer" />
+        <button className="btn primary small" onClick={() => setView({ kind: "pick" })}>
+          + Add model
+        </button>
+      </div>
+      <p className="muted small">
+        The models the run picker offers, each with its own settings. Settings left blank use the defaults from Model behavior. To try a model
+        two ways (say, with and without reasoning), duplicate it.
+      </p>
+      {profiles.length === 0 ? (
+        <div className="models-empty">
+          <p>No models yet.</p>
+          <button className="btn primary" onClick={() => setView({ kind: "pick" })}>
+            + Add a model from your providers
+          </button>
+        </div>
+      ) : (
+        <div className="profiles">
+          {profiles.map((p, i) => {
+            const provider = settings.providers.find((x) => x.id === p.providerId);
+            const problem = profileProblem(p, models, settings);
+            return (
+              <div key={p.id} className="profile-card">
+                <div className="profile-main">
+                  <div className="profile-title">
+                    <b>{p.name}</b>
+                    <span className="muted small">
+                      {provider?.name ?? p.providerId} · {p.model}
+                    </span>
+                  </div>
+                  <CapabilityChips info={p.info} />
+                  <div className="profile-summary muted small">{summary(p, settings)}</div>
+                  {problem && <div className="profile-problem small">⚠ {problem}</div>}
+                </div>
+                <div className="profile-actions">
+                  <button className="icon" title="Move up" disabled={i === 0} onClick={() => move(i, -1)} aria-label={`Move ${p.name} up`}>
+                    ↑
+                  </button>
+                  <button className="icon" title="Move down" disabled={i === profiles.length - 1} onClick={() => move(i, 1)} aria-label={`Move ${p.name} down`}>
+                    ↓
+                  </button>
+                  <button className="btn ghost small" onClick={() => setView({ kind: "edit", id: p.id, isNew: false })}>
+                    Edit
+                  </button>
+                  <button className="btn ghost small" onClick={() => duplicate(p)} title="Another profile of the same model, to try other settings">
+                    Duplicate
+                  </button>
+                  <button className="icon" title="Remove" onClick={() => onChange(profiles.filter((x) => x.id !== p.id))} aria-label={`Remove ${p.name}`}>
+                    ×
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** What a profile changes from the defaults, in a line. */
+function summary(p: Profile, s: PublicSettings): string {
+  const parts: string[] = [];
+  const reasons = capabilityOf(p.info, "reasoning") !== "no";
+  if (reasons && p.reasoning !== "default") parts.push(`reasoning ${p.reasoning}`);
+  if (p.maxTokens !== undefined) parts.push(`${p.maxTokens} answer tokens`);
+  if (reasons && p.reasoningMaxTokens !== undefined) parts.push(`${p.reasoningMaxTokens} with reasoning`);
+  if (p.contextLength !== undefined) parts.push(`context ${shortTokens(p.contextLength)}`);
+  if (p.temperature !== undefined) parts.push(`temperature ${p.temperature}`);
+  if (p.json !== undefined) parts.push(`JSON: ${p.json}`);
+  if (p.requireReason !== undefined) parts.push(p.requireReason ? "asks for a reason" : "no reason asked");
+  if (capabilityOf(p.info, "vision") === "yes" && p.screenshots !== "off") parts.push(`screenshots ${p.screenshots === "always" ? "always" : "on request"} (later)`);
+  return parts.length ? parts.join(" · ") : `Default settings (${s.maxTokens} answer tokens, temperature ${s.temperature})`;
+}
+
+/** Icons for what the model can do. Unknown ones are left out here (the editor shows them). */
+function CapabilityChips({ info }: { info: ModelInfo }) {
+  const yes = CAPABILITIES.filter((k) => capabilityOf(info, k) === "yes");
+  if (!yes.length && !info.contextMax && !info.detail) return null;
+  return (
+    <div className="caps">
+      {yes.map((k) => (
+        <span key={k} className="cap yes" title={`${CAPABILITY_LABELS[k].help} (${SOURCE_TEXT[info.capabilities[k]?.source ?? "server"]})`}>
+          <span aria-hidden="true">{CAPABILITY_LABELS[k].icon}</span> {CAPABILITY_LABELS[k].label}
+        </span>
+      ))}
+      {info.contextMax && <span className="cap info">{shortTokens(info.contextMax)} context</span>}
+      {info.detail && <span className="cap info">{info.detail}</span>}
+    </div>
+  );
+}
+
+// ---------- adding: pick a provider's model ----------
+
+function PickModel({
+  settings,
+  profiles,
+  models,
+  onCancel,
+  onPicked,
+  onError,
+}: {
+  settings: PublicSettings;
+  profiles: Profile[];
+  models: ProviderModels[] | null;
+  onCancel(): void;
+  onPicked(p: Profile): void;
+  onError(e: unknown): void;
+}) {
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const groups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (models ?? []).map((pm) => ({
+      provider: settings.providers.find((p) => p.id === pm.providerId),
+      pm,
+      items: pm.models.filter((m) => !q || m.id.toLowerCase().includes(q)),
+    }));
+  }, [models, query, settings.providers]);
+
+  const pick = async (providerId: string, model: string) => {
+    setBusy(`${providerId}::${model}`);
+    let info: ModelInfo = { capabilities: {} };
+    try {
+      info = await api.describeModel(providerId, model);
+    } catch (e) {
+      // Still add it: what it can do stays unknown.
+      onError(e);
+    }
+    let name = profileName(model);
+    for (let i = 2; profiles.some((p) => p.name === name); i++) name = `${profileName(model)} (${i})`;
+    const base: Profile = { id: newProfileId(name, profiles.map((p) => p.id)), name, providerId, model, info, reasoning: "default", screenshots: "off" };
+    onPicked(prefill(base, undefined, info));
+  };
+
+  return (
+    <div>
+      <div className="models-head">
+        <button className="link" onClick={onCancel}>
+          ← Models
+        </button>
+        <h4>Add a model</h4>
+      </div>
+      <p className="muted small">Pick a model from your providers. What it can do is looked up when you pick it.</p>
+      <input autoFocus placeholder="Search models" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search models" />
+      {models === null && <p className="muted">Looking for models…</p>}
+      {models !== null && models.length === 0 && <p className="muted">No provider is turned on: turn one on in AI providers (and save).</p>}
+      <div className="pick-list">
+        {groups.map(({ provider, pm, items }) => (
+          <div key={pm.providerId} className="pick-group">
+            <div className="pick-group-name">{provider?.name ?? pm.providerId}</div>
+            {!pm.ok && <div className="provider-check bad">✗ {pm.error}</div>}
+            {pm.ok && items.length === 0 && <div className="muted small">{query ? "No match" : "No models"}</div>}
+            {items.map((m) => {
+              const key = `${pm.providerId}::${m.id}`;
+              const added = profiles.filter((p) => p.providerId === pm.providerId && p.model === m.id).length;
+              return (
+                <button key={m.id} className="pick-row" onClick={() => void pick(pm.providerId, m.id)} disabled={busy !== null}>
+                  <span>{m.id}</span>
+                  {m.detail && <span className="chip">{m.detail}</span>}
+                  {added > 0 && <span className="muted small">added{added > 1 ? ` ×${added}` : ""}</span>}
+                  <span className="spacer" />
+                  {busy === key && <span className="muted small">Looking it up…</span>}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------- editing a profile ----------
+
+const NEXT: Record<CapabilityValue, CapabilityValue> = { unknown: "yes", yes: "no", no: "unknown" };
+
+function EditProfile({
+  settings,
+  profile: p,
+  isNew,
+  onChange,
+  onDone,
+  onCancelNew,
+}: {
+  settings: PublicSettings;
+  profile: Profile;
+  isNew: boolean;
+  onChange(patch: Partial<Profile>): void;
+  onDone(): void;
+  onCancelNew(): void;
+}) {
+  const provider = settings.providers.find((x) => x.id === p.providerId);
+  const [testing, setTesting] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+  const [result, setResult] = useState<{ ok: true; r: TestResult } | { ok: false; error: string } | null>(null);
+  const abort = useRef<AbortController | null>(null);
+  useEffect(() => () => abort.current?.abort(), []);
+
+  /** New knowledge about the model: kept except where the user set a capability by hand. */
+  const learn = (found: ModelInfo) => {
+    const capabilities = { ...p.info.capabilities };
+    for (const k of CAPABILITIES) {
+      const c = found.capabilities[k];
+      if (c && c.value !== "unknown" && capabilities[k]?.source !== "you") capabilities[k] = c;
+    }
+    const info: ModelInfo = { ...p.info, ...found, capabilities };
+    onChange({ ...prefill(p, p.info, info), info });
+  };
+
+  const setCapability = (k: CapabilityName) => {
+    const value = NEXT[capabilityOf(p.info, k)];
+    const info: ModelInfo = { ...p.info, capabilities: { ...p.info.capabilities, [k]: { value, source: "you" } } };
+    onChange({ ...prefill(p, p.info, info), info });
+  };
+
+  const detect = async () => {
+    setDetecting(true);
+    try {
+      learn(await api.describeModel(p.providerId, p.model));
+    } catch (e) {
+      setResult({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  const test = async () => {
+    setTesting(true);
+    setResult(null);
+    abort.current = new AbortController();
+    try {
+      const r = await api.testModel(p.providerId, p.model, abort.current.signal);
+      setResult({ ok: true, r });
+      learn({ capabilities: r.capabilities });
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") setResult({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const reasoning = capabilityOf(p.info, "reasoning");
+  const vision = capabilityOf(p.info, "vision");
+  const ollama = provider?.kind === "ollama";
+  const num = (v: string) => (v.trim() === "" ? undefined : Number(v));
+
+  return (
+    <div className="profile-edit">
+      <div className="models-head">
+        <button className="link" onClick={onDone}>
+          ← Models
+        </button>
+        <h4>{isNew ? "New model" : p.name}</h4>
+      </div>
+
+      <label className="field">
+        <span>Name in the model list</span>
+        <input value={p.name} onChange={(e) => onChange({ name: e.target.value })} aria-label="Name" />
+      </label>
+      <div className="muted small">
+        {provider?.name ?? `${p.providerId} (removed)`} · <code>{p.model}</code>
+        {p.info.detail ? ` · ${p.info.detail}` : ""}
+      </div>
+
+      <h4>What it can do</h4>
+      <div className="caps edit">
+        {CAPABILITIES.map((k) => {
+          const v = capabilityOf(p.info, k);
+          const src = p.info.capabilities[k]?.source;
+          return (
+            <button
+              key={k}
+              type="button"
+              className={`cap ${v}`}
+              onClick={() => setCapability(k)}
+              title={`${CAPABILITY_LABELS[k].help}\n${v === "unknown" ? "Unknown: the server doesn't say." : `${v === "yes" ? "Yes" : "No"}, ${SOURCE_TEXT[src ?? "server"]}.`} Click to change.`}
+              aria-label={`${CAPABILITY_LABELS[k].label}: ${v}`}
+            >
+              <span aria-hidden="true">{CAPABILITY_LABELS[k].icon}</span> {CAPABILITY_LABELS[k].label}
+              <span className="cap-state">{v === "yes" ? "✓" : v === "no" ? "✗" : "?"}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="caps-actions">
+        <button className="btn ghost small" onClick={() => void detect()} disabled={detecting || testing}>
+          {detecting ? "Asking the server…" : "Ask the server again"}
+        </button>
+        {testing ? (
+          <button className="btn ghost small" onClick={() => abort.current?.abort()}>
+            Testing… (stop)
+          </button>
+        ) : (
+          <button
+            className="btn ghost small"
+            onClick={() => void test()}
+            disabled={detecting}
+            title="Sends one real request (a login page) to see whether it reasons and whether the server enforces the JSON schema. Uses tokens; may load the model first."
+          >
+            Test the model
+          </button>
+        )}
+        <span className="muted small">? = unknown. Click a capability to set it yourself.</span>
+      </div>
+      {result && (
+        <p className={`provider-check ${result.ok ? "ok" : "bad"}`}>
+          {result.ok ? `✓ ${result.r.summary} (${(result.r.latencyMs / 1000).toFixed(1)} s)` : `✗ ${result.error}`}
+        </p>
+      )}
+      {(p.info.contextMax || p.info.contextLoaded) && (
+        <p className="muted small">
+          Context: {p.info.contextMax ? `up to ${shortTokens(p.info.contextMax)}` : ""}
+          {p.info.contextLoaded ? `${p.info.contextMax ? ", " : ""}loaded with ${shortTokens(p.info.contextLoaded)}` : ""}
+          {!ollama && " (set on the server when it loads the model)"}
+        </p>
+      )}
+
+      <h4>Settings</h4>
+      {reasoning !== "no" && (
+        <div className="field">
+          <span>Reasoning{reasoning === "unknown" ? " (if the model can reason)" : ""}</span>
+          <div className="segmented" role="radiogroup" aria-label="Reasoning">
+            {(["default", "on", "off"] as const).map((r) => (
+              <button key={r} type="button" role="radio" aria-checked={p.reasoning === r} className={p.reasoning === r ? "on" : ""} onClick={() => onChange({ reasoning: r })}>
+                {r === "default" ? "Model default" : r === "on" ? "On" : "Off"}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {vision === "yes" && (
+        <div className="field">
+          <span>Send screenshots (coming later: not sent yet)</span>
+          <div className="segmented" role="radiogroup" aria-label="Send screenshots">
+            {(["off", "on-request", "always"] as const).map((v) => (
+              <button key={v} type="button" role="radio" aria-checked={p.screenshots === v} className={p.screenshots === v ? "on" : ""} onClick={() => onChange({ screenshots: v })}>
+                {v === "off" ? "Off" : v === "on-request" ? "When it asks" : "Always"}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="row">
+        {ollama && (
+          <label className="field narrow" title="Sent to Ollama with every request (num_ctx). Page snapshots need room: 8192 or more.">
+            <span>Context (tokens)</span>
+            <input
+              type="number"
+              min={2048}
+              step={1024}
+              placeholder={String(provider?.contextLength ?? OLLAMA_DEFAULT_CONTEXT)}
+              value={p.contextLength ?? ""}
+              onChange={(e) => onChange({ contextLength: num(e.target.value) })}
+            />
+          </label>
+        )}
+        <label className="field narrow">
+          <span>Max answer tokens</span>
+          <input type="number" min={64} step={64} placeholder={String(settings.maxTokens)} value={p.maxTokens ?? ""} onChange={(e) => onChange({ maxTokens: num(e.target.value) })} />
+        </label>
+        {reasoning !== "no" && (
+          <label className="field narrow" title="Used when reasoning is on: the reasoning and the answer share this limit">
+            <span>… with reasoning on</span>
+            <input
+              type="number"
+              min={64}
+              step={256}
+              placeholder={String(settings.reasoningMaxTokens)}
+              value={p.reasoningMaxTokens ?? ""}
+              onChange={(e) => onChange({ reasoningMaxTokens: num(e.target.value) })}
+            />
+          </label>
+        )}
+        <label className="field narrow">
+          <span>Temperature</span>
+          <input type="number" min={0} max={2} step={0.1} placeholder={String(settings.temperature)} value={p.temperature ?? ""} onChange={(e) => onChange({ temperature: num(e.target.value) })} />
+        </label>
+      </div>
+      <div className="row">
+        <label className="field">
+          <span>JSON output</span>
+          <select value={p.json ?? ""} onChange={(e) => onChange({ json: (e.target.value || undefined) as Profile["json"] })}>
+            <option value="">Default ({JSON_LABELS[settings.json]})</option>
+            {Object.entries(JSON_LABELS).map(([k, label]) => (
+              <option key={k} value={k}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Ask for a reason before every action</span>
+          <select
+            value={p.requireReason === undefined ? "" : p.requireReason ? "yes" : "no"}
+            onChange={(e) => onChange({ requireReason: e.target.value === "" ? undefined : e.target.value === "yes" })}
+          >
+            <option value="">Default ({settings.requireReason ? "yes" : "no"})</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </label>
+      </div>
+      <p className="muted small">Blank fields use the defaults from Model behavior.</p>
+
+      <div className="modal-actions">
+        {isNew && (
+          <button className="btn ghost" onClick={onCancelNew}>
+            Don't add it
+          </button>
+        )}
+        <button className="btn" onClick={onDone} disabled={!p.name.trim()}>
+          Done
+        </button>
+      </div>
+    </div>
+  );
+}

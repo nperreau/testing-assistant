@@ -75,6 +75,19 @@ beforeAll(async () => {
           }),
         );
       }
+      if (req.url === "/api/v0/models/qwen/qwen3-vl-8b") {
+        return res.end(
+          JSON.stringify({
+            id: "qwen/qwen3-vl-8b",
+            type: "vlm",
+            quantization: "Q4_K_M",
+            state: "loaded",
+            max_context_length: 262144,
+            loaded_context_length: 8192,
+            capabilities: ["tool_use"],
+          }),
+        );
+      }
       if (req.url === "/v1/chat/completions") {
         res.statusCode = chatStatus;
         return res.end(chatBody);
@@ -144,6 +157,45 @@ describe("connecting an API link", () => {
     const down = await connect(`http://127.0.0.1:${port}/v1`);
     expect(down.status).toBe(400);
     expect(down.data.error).toBe(`http://127.0.0.1:${port}/v1: not running (nothing answers at this address)`);
+  });
+});
+
+describe("model profiles from a connected server", () => {
+  const post = async (path: string, body: unknown) => {
+    const res = await fetch(`${ui.url}api/${path}`, {
+      method: "POST",
+      headers: { "x-ui-token": ui.token, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, data: await res.json() };
+  };
+
+  test("LM Studio says what a model can do; reasoning stays unknown (never guessed from the name)", async () => {
+    const { data: c } = await connect(lmUrl);
+    const { status, data } = await post("models/describe", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
+    expect(status).toBe(200);
+    expect(data).toEqual({
+      capabilities: { vision: { value: "yes", source: "server" }, tools: { value: "yes", source: "server" } },
+      contextMax: 262144,
+      contextLoaded: 8192,
+      detail: "Q4_K_M",
+    });
+    // A model LM Studio doesn't describe: nothing known.
+    expect((await post("models/describe", { providerId: c.providerId, model: "qwen/qwen3.5-9b" })).data.capabilities).toEqual({});
+  });
+
+  test("adding a model saves a profile with settings that follow from what it can do", async () => {
+    const { data: c } = await connect(lmUrl);
+    const { status, data } = await post("profiles", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
+    expect(status).toBe(201);
+    const p = data.settings.profiles.find((x: { id: string }) => x.id === data.profileId);
+    expect(p).toMatchObject({ name: "qwen3-vl-8b", providerId: c.providerId, model: "qwen/qwen3-vl-8b", screenshots: "always", reasoning: "default" });
+    // The same model again is a second profile with its own name.
+    const again = await post("profiles", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
+    const p2 = again.data.settings.profiles.find((x: { id: string }) => x.id === again.data.profileId);
+    expect(p2.name).toBe("qwen3-vl-8b (2)");
+    expect(p2.id).not.toBe(p.id);
+    expect((await post("profiles", { providerId: "nope", model: "x" })).status).toBe(400);
   });
 });
 
