@@ -154,7 +154,11 @@ const take = (loc: (page: Page) => Locator, edit: Partial<Record<string, unknown
   ({ ...(await pointAt(tools, loc)).choices[0]!.decision, ...edit }) as Decision;
 const done: Move = () => ({ action: "done" });
 
-async function run(testFile: string, person: CaptureChannel, extra: { signal?: AbortSignal; onEvent?: (e: ExploreEvent) => void } = {}) {
+async function run(
+  testFile: string,
+  person: CaptureChannel,
+  extra: { signal?: AbortSignal; onEvent?: (e: ExploreEvent) => void; actionTimeout?: number } = {},
+) {
   const t = loadTest(testFile, { baseURL: site.url, saveStatePath: join(tmp, "state.json") });
   const events: ExploreEvent[] = [];
   const r = await explore({
@@ -163,6 +167,7 @@ async function run(testFile: string, person: CaptureChannel, extra: { signal?: A
     channel,
     runsDir: join(tmp, "runs"),
     signal: extra.signal,
+    actionTimeout: extra.actionTimeout,
     onEvent: (e) => {
       events.push(e);
       extra.onEvent?.(e);
@@ -262,6 +267,57 @@ describe("explorer with the human decider", () => {
     const r = await run(join(SUITE, "preferences.yaml"), person, {});
     expect(r.trace.steps[2]).toMatchObject({ status: "passed" });
     expect(r.trace.steps[2]!.actions[0]).toMatchObject({ type: "click", target: { locator: { kind: "role", role: "option", name: "Dark" } } });
+  });
+
+  test("the person's actions have no time limit: a button that takes a while to be usable is waited for", async () => {
+    const person = new ScriptedPerson({
+      s1: [() => ({ action: "goto", url: "/login" }), done],
+      s2: [
+        take((p) => p.getByLabel("Email"), { value: "{{EMAIL}}" }),
+        take((p) => p.getByLabel("Password"), { value: "{{PASSWORD}}" }),
+        async (t, tools) => {
+          const d = await take((p) => p.getByRole("button", { name: "Sign in" }))(t, tools);
+          // Usable only well after the (shortened) action timeout.
+          await tools.page.evaluate(() => {
+            const b = document.querySelector<HTMLButtonElement>("button[type=submit]")!;
+            b.disabled = true;
+            setTimeout(() => (b.disabled = false), 1000);
+          });
+          return d;
+        },
+        done,
+      ],
+      s3: [take((p) => p.getByRole("heading", { name: "Welcome" })), done],
+    });
+    const r = await run(join(CASES, "login.yaml"), person, { actionTimeout: 300 });
+    expect(r.events.filter((e) => e.type === "rejected")).toEqual([]);
+    expect(r.trace.steps.map((s) => s.status)).toEqual(["passed", "passed", "passed"]);
+  });
+
+  test("Stop during an action that never becomes possible ends the run as stopped", async () => {
+    const stop = new AbortController();
+    const person = new ScriptedPerson({
+      s1: [() => ({ action: "goto", url: "/login" }), done],
+      s2: [
+        async (t, tools) => {
+          const d = await take((p) => p.getByRole("button", { name: "Sign in" }))(t, tools);
+          await tools.page.evaluate(() => {
+            document.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = true;
+          });
+          return d;
+        },
+      ],
+    });
+    const r = await run(join(CASES, "login.yaml"), person, {
+      signal: stop.signal,
+      actionTimeout: 300,
+      onEvent: (e) => {
+        if (e.type === "activity" && e.phase === "acting" && e.label.includes("Sign in")) setTimeout(() => stop.abort(), 1000);
+      },
+    });
+    expect(r.trace.steps[1]).toMatchObject({ status: "failed", failure: "stopped by the user" });
+    expect(r.trace.steps[2]!.status).toBe("not-run");
+    expect(r.trace.status).toBe("incomplete");
   });
 
   test("Stop while waiting for the person ends the run as stopped", async () => {

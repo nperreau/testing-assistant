@@ -196,6 +196,23 @@ export interface ExploreResult {
 class HarnessError extends Error {}
 /** A failure that may pass when the same action is tried again (a page that loaded too slowly). */
 class RetryableError extends HarnessError {}
+/** Stop was pressed while an action or the settle after it was still going. */
+class StoppedError extends Error {}
+
+/**
+ * Settles with `p`, or rejects with StoppedError as soon as `signal` aborts. The abandoned promise
+ * is left to fail when the browser closes, so its rejection is swallowed.
+ */
+function untilStopped<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return p;
+  p.catch(() => {});
+  if (signal.aborted) return Promise.reject(new StoppedError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new StoppedError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
 
 const FILL_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"]);
 const SELECT_ROLES = new Set(["combobox", "listbox"]);
@@ -271,12 +288,17 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     context.setDefaultTimeout(opts.actionTimeout ?? 5000);
     await runSetup(context, test.file.setup, test.file.baseURL, test.values);
     const page = await context.newPage();
+    // A person recording takes no time limit on their own actions or page loads: a slow site just
+    // takes longer, and Stop still ends the run. Assertions stay bounded (a false one would never
+    // return), and the replay afterwards keeps every limit.
+    const human = decider.kind === "human";
     const ctx: ExecContext = {
       page,
       baseURL: test.file.baseURL,
       values: test.values,
       assertTimeout: opts.assertTimeout ?? 5000,
-      navigationTimeout: opts.navigationTimeout,
+      navigationTimeout: human ? 0 : opts.navigationTimeout,
+      ...(human ? { actionTimeout: 0 } : {}),
     };
 
     let stopped = false;
@@ -451,12 +473,19 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           const before = await observe(page);
           const nav = navigationWatcher(page);
           try {
-            await execute(ctx, action).catch((e: unknown) => {
-              if (e instanceof LoadTimeoutError) throw new RetryableError(e.message);
-              throw isActionFailure(e) ? new HarnessError(shortError(e)) : e;
-            });
-            activity("settling", "Waiting for the page to settle…");
-            await settle(page, settleOpts);
+            // Raced against Stop: with no time limit (a person recording), an action on an element
+            // that never becomes usable would otherwise wait forever.
+            await untilStopped(
+              (async () => {
+                await execute(ctx, action).catch((e: unknown) => {
+                  if (e instanceof LoadTimeoutError) throw new RetryableError(e.message);
+                  throw isActionFailure(e) ? new HarnessError(shortError(e)) : e;
+                });
+                activity("settling", "Waiting for the page to settle…");
+                await settle(page, settleOpts);
+              })(),
+              opts.signal,
+            );
           } finally {
             nav.stop();
           }
@@ -505,6 +534,12 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             trace: action,
           });
         } catch (e) {
+          if (e instanceof StoppedError) {
+            step.status = "failed";
+            step.failure = "stopped by the user";
+            stopped = true;
+            break;
+          }
           if (!(e instanceof HarnessError)) throw e;
           lastError = actionError = redactor.redact(shortError(e));
           stats.rejections++;

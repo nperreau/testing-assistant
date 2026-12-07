@@ -14,8 +14,10 @@ export interface ExecContext {
   values: Record<string, string>;
   /** Timeout for assertions, ms. */
   assertTimeout: number;
-  /** Timeout for a goto to get the page (its HTML, not every image or script), ms. Default 30000. */
+  /** Timeout for a goto to get the page (its HTML, not every image or script), ms. Default 30000; 0 = none. */
   navigationTimeout?: number;
+  /** Timeout for the action itself (click, fill, select, check, press), ms. Default: the context's; 0 = none. */
+  actionTimeout?: number;
 }
 
 export const DEFAULT_NAVIGATION_TIMEOUT = 30_000;
@@ -93,13 +95,13 @@ export async function execute(ctx: ExecContext, action: TraceAction): Promise<vo
     }
 
     case "click":
-      await live(ctx, action.target).click();
+      await live(ctx, action.target).click({ timeout: ctx.actionTimeout });
       return;
 
     case "fill": {
       const loc = live(ctx, action.target);
       const value = sub(action.value);
-      await loc.fill(value);
+      await loc.fill(value, { timeout: ctx.actionTimeout });
       const actual = await loc.inputValue();
       if (actual !== value) throw new VerifyError(`after filling, the field contains "${actual}" instead of the value`);
       return;
@@ -108,7 +110,7 @@ export async function execute(ctx: ExecContext, action: TraceAction): Promise<vo
     case "select": {
       const loc = live(ctx, action.target);
       const option = sub(action.option);
-      const isSelect = await loc.evaluate((el) => el.tagName === "SELECT");
+      const isSelect = await loc.evaluate((el) => el.tagName === "SELECT", undefined, { timeout: ctx.actionTimeout });
       if (!isSelect) {
         throw new VerifyError("this element is not a native <select>: click it to open the list, then click the option");
       }
@@ -119,7 +121,7 @@ export async function execute(ctx: ExecContext, action: TraceAction): Promise<vo
 
     case "check": {
       const loc = live(ctx, action.target);
-      await loc.setChecked(action.checked);
+      await loc.setChecked(action.checked, { timeout: ctx.actionTimeout });
       if ((await loc.isChecked()) !== action.checked) {
         throw new VerifyError(`element is still ${action.checked ? "unchecked" : "checked"}`);
       }
@@ -127,7 +129,7 @@ export async function execute(ctx: ExecContext, action: TraceAction): Promise<vo
     }
 
     case "press":
-      if (action.target) await live(ctx, action.target).press(action.key);
+      if (action.target) await live(ctx, action.target).press(action.key, { timeout: ctx.actionTimeout });
       else await page.keyboard.press(action.key);
       return;
 
