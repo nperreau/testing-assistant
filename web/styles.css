@@ -503,7 +503,6 @@ details.thought pre {
 .cap { font-size: 12px; border-radius: 999px; padding: 2px 9px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); display: inline-flex; gap: 5px; align-items: center; font-family: inherit; }
 .cap.yes { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
 .cap.no { text-decoration: line-through; opacity: .7; }
-.cap.unknown { border-style: dashed; background: transparent; }
 .caps.edit .cap { cursor: pointer; padding: 4px 10px; font-size: 13px; }
 .cap-state { font-weight: 600; }
 .profile-edit h4 { margin-top: 16px; }

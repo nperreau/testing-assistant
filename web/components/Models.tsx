@@ -330,7 +330,8 @@ function RefreshIcon() {
   );
 }
 
-const NEXT: Record<CapabilityValue, CapabilityValue> = { unknown: "yes", yes: "no", no: "unknown" };
+/** Clicking a known capability flips it (unknown ones aren't shown). */
+const NEXT: Record<CapabilityValue, CapabilityValue> = { unknown: "yes", yes: "no", no: "yes" };
 
 function EditProfile({
   settings,
@@ -386,6 +387,7 @@ function EditProfile({
     if (testState?.running) testState.abort.abort();
   };
 
+  const known = CAPABILITIES.filter((k) => capabilityOf(p.info, k) !== "unknown");
   const reasoning = capabilityOf(p.info, "reasoning");
   const vision = capabilityOf(p.info, "vision");
   const ollama = provider?.kind === "ollama";
@@ -427,7 +429,8 @@ function EditProfile({
         )}
       </div>
       <div className="caps edit">
-        {CAPABILITIES.map((k) => {
+        {known.length === 0 && !busy && <span className="muted small">None known yet.</span>}
+        {known.map((k) => {
           const v = capabilityOf(p.info, k);
           const src = p.info.capabilities[k]?.source;
           return (
@@ -436,24 +439,17 @@ function EditProfile({
               type="button"
               className={`cap ${v}`}
               onClick={() => setCapability(k)}
-              title={`${CAPABILITY_LABELS[k].help}\n${v === "unknown" ? "Unknown: the server doesn't say." : `${v === "yes" ? "Yes" : "No"}, ${SOURCE_TEXT[src ?? "server"]}.`} Click to change.`}
+              title={`${CAPABILITY_LABELS[k].help}\n${v === "yes" ? "Yes" : "No"}, ${SOURCE_TEXT[src ?? "server"]}. Click to change.`}
               aria-label={`${CAPABILITY_LABELS[k].label}: ${v}`}
             >
               <span aria-hidden="true">{CAPABILITY_LABELS[k].icon}</span> {CAPABILITY_LABELS[k].label}
-              <span className="cap-state">{v === "yes" ? "✓" : v === "no" ? "✗" : "?"}</span>
+              <span className="cap-state">{v === "yes" ? "✓" : "✗"}</span>
             </button>
           );
         })}
       </div>
-      <p className="muted small">? = unknown. Click a capability to set it yourself.</p>
       {busy && <p className="muted small">Checking: asking the server and testing the model with one real request (it may have to load first)…</p>}
-      {testState && !testState.running && (
-        <p className={`provider-check ${"result" in testState ? "ok" : "bad"}`}>
-          {"result" in testState
-            ? `✓ Tested: ${testState.result.summary} (${(testState.result.latencyMs / 1000).toFixed(1)} s)`
-            : `✗ The test didn't work: ${testState.error}`}
-        </p>
-      )}
+      {testState && "error" in testState && <p className="provider-check bad">✗ The test didn't work: {testState.error}</p>}
       {detectError && <p className="provider-check bad">✗ {detectError}</p>}
       {(p.info.contextMax || p.info.contextLoaded) && (
         <p className="muted small">
