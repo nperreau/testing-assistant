@@ -111,6 +111,8 @@ export type ActivityPhase =
   | "reading"
   | "waking"
   | "thinking"
+  /** A human decider waits for the person. */
+  | "waiting"
   | "navigating"
   | "acting"
   | "settling"
@@ -338,6 +340,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           activity,
           log: (entry) => log.write({ ts: new Date().toISOString(), runId, stepId: step.id, turn, ...entry }),
           modelCall,
+          snapshot: () => takeSnapshot(page, redactor),
         };
         let decision;
         /** The snapshot the decision's refs belong to. */

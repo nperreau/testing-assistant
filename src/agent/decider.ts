@@ -7,7 +7,8 @@
  * AI pick and a human pick give the same kind of trace.
  *
  *   AiDecider     asks a DecisionModel (an LLM, the scripted model, the benchmark's reference)
- *   (later)       a human picking in the browser, an AI that asks a human when it is stuck
+ *   HumanDecider  a person picks in the browser, through a CaptureChannel (src/human/)
+ *   (later)       an AI that asks a human when it is stuck
  */
 import type { Page } from "playwright";
 import type { Snapshot } from "../browser/snapshot.ts";
@@ -42,6 +43,8 @@ export interface DeciderHooks {
   log(entry: Omit<DecisionLogEntry, "ts" | "runId" | "stepId" | "turn">): void;
   /** A call to a model was made, with the tokens its server reported (for the run's stats). */
   modelCall(usage: TokenUsage | undefined): void;
+  /** A new snapshot of the page, taken and redacted the way the explorer takes them (the page changed meanwhile). */
+  snapshot(): Promise<Snapshot>;
 }
 
 export interface Decided {
