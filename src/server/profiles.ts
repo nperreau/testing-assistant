@@ -27,12 +27,24 @@ export interface ModelInfo {
   detail?: string;
 }
 
-export const CAPABILITY_LABELS: Record<CapabilityName, { icon: string; label: string; help: string }> = {
+/** `missing`: for a capability the explorer needs, what lacking it means (shown in red with "!"). */
+export const CAPABILITY_LABELS: Record<CapabilityName, { icon: string; label: string; help: string; missing?: string }> = {
   vision: { icon: "👁", label: "Vision", help: "Can look at images. Not used yet: screenshots will be sent to vision models later." },
   reasoning: { icon: "🧠", label: "Reasoning", help: "Can think before answering. Its profile chooses whether it does." },
   tools: { icon: "🔧", label: "Tools", help: "Can call tools. Not used by the explorer yet." },
-  structured: { icon: "{ }", label: "JSON schema", help: "The server accepts a JSON schema for the answer (JSON output \"Automatic\" then sends one)." },
+  structured: {
+    icon: "{ }",
+    label: "JSON schema",
+    help: "The server accepts a JSON schema for the answer, so every answer is an action in the exact format the explorer reads.",
+    missing:
+      "The explorer needs it: it reads each answer as an action in a fixed JSON format, and a JSON schema makes the server keep the model to that format. " +
+      "This server doesn't take one, so the format is only asked for (JSON mode, or in the prompt): answers that don't fit are retried, " +
+      "and the step fails if they keep failing. Small models get it wrong more often.",
+  },
 };
+
+/** A capability the explorer needs and the model is known not to have. */
+export const isMissing = (info: ModelInfo | undefined, k: CapabilityName): boolean => !!CAPABILITY_LABELS[k].missing && capabilityOf(info, k) === "no";
 
 export const capabilityOf = (info: ModelInfo | undefined, k: CapabilityName): CapabilityValue => info?.capabilities[k]?.value ?? "unknown";
 

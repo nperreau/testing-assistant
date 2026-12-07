@@ -9,6 +9,7 @@ import {
   CAPABILITIES,
   CAPABILITY_LABELS,
   capabilityOf,
+  isMissing,
   newProfileId,
   OLLAMA_DEFAULT_CONTEXT,
   prefill,
@@ -221,15 +222,21 @@ function summary(p: Profile, s: PublicSettings): string {
 
 /** Icons for what the model can do. Unknown ones are left out here (the editor shows them). */
 function CapabilityChips({ info }: { info: ModelInfo }) {
-  const yes = CAPABILITIES.filter((k) => capabilityOf(info, k) === "yes");
-  if (!yes.length && !info.contextMax && !info.detail) return null;
+  const shown = CAPABILITIES.filter((k) => capabilityOf(info, k) === "yes" || isMissing(info, k));
+  if (!shown.length && !info.contextMax && !info.detail) return null;
   return (
     <div className="caps">
-      {yes.map((k) => (
-        <span key={k} className="cap yes" title={`${CAPABILITY_LABELS[k].help} (${SOURCE_TEXT[info.capabilities[k]?.source ?? "server"]})`}>
-          <span aria-hidden="true">{CAPABILITY_LABELS[k].icon}</span> {CAPABILITY_LABELS[k].label}
-        </span>
-      ))}
+      {shown.map((k) =>
+        isMissing(info, k) ? (
+          <span key={k} className="cap missing" title={`Missing. ${CAPABILITY_LABELS[k].missing}`}>
+            <span aria-hidden="true">{CAPABILITY_LABELS[k].icon}</span> {CAPABILITY_LABELS[k].label} <span className="cap-state">!</span>
+          </span>
+        ) : (
+          <span key={k} className="cap yes" title={`${CAPABILITY_LABELS[k].help} (${SOURCE_TEXT[info.capabilities[k]?.source ?? "server"]})`}>
+            <span aria-hidden="true">{CAPABILITY_LABELS[k].icon}</span> {CAPABILITY_LABELS[k].label}
+          </span>
+        ),
+      )}
       {info.contextMax && <span className="cap info">{shortTokens(info.contextMax)} context</span>}
       {info.detail && <span className="cap info">{info.detail}</span>}
     </div>
@@ -433,17 +440,18 @@ function EditProfile({
         {known.map((k) => {
           const v = capabilityOf(p.info, k);
           const src = p.info.capabilities[k]?.source;
+          const missing = isMissing(p.info, k);
           return (
             <button
               key={k}
               type="button"
-              className={`cap ${v}`}
+              className={`cap ${missing ? "missing" : v}`}
               onClick={() => setCapability(k)}
-              title={`${CAPABILITY_LABELS[k].help}\n${v === "yes" ? "Yes" : "No"}, ${SOURCE_TEXT[src ?? "server"]}. Click to change.`}
-              aria-label={`${CAPABILITY_LABELS[k].label}: ${v}`}
+              title={`${missing ? `Missing. ${CAPABILITY_LABELS[k].missing}` : CAPABILITY_LABELS[k].help}\n${v === "yes" ? "Yes" : "No"}, ${SOURCE_TEXT[src ?? "server"]}. Click to change.`}
+              aria-label={`${CAPABILITY_LABELS[k].label}: ${missing ? "missing" : v}`}
             >
               <span aria-hidden="true">{CAPABILITY_LABELS[k].icon}</span> {CAPABILITY_LABELS[k].label}
-              <span className="cap-state">{v === "yes" ? "✓" : "✗"}</span>
+              <span className="cap-state">{missing ? "!" : v === "yes" ? "✓" : "✗"}</span>
             </button>
           );
         })}
