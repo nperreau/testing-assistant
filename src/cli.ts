@@ -131,7 +131,7 @@ function render(e: ExploreEvent) {
       break;
     }
     case "action-removed":
-      console.log(`     ✕ removed from step ${e.stepId.slice(1)}: ${e.summary}`);
+      console.log(`     ✕ removed: ${e.summary}`);
       break;
     case "rejected":
       console.log(`     ↺ ${e.message.split("\n")[0]}`);

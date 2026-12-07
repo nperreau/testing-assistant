@@ -31,30 +31,11 @@ export interface Situation {
   state: PromptState;
   /** The actions recorded so far in this step, in order (the same as `state.done`, as recorded). */
   actions: readonly TraceAction[];
-  /** The steps before this one that recorded actions. */
-  earlier: readonly EarlierStep[];
   snapshot: Snapshot;
   /** The live page. */
   page: Page;
   /** Stop: the decider gives up waiting and throws. */
   signal?: AbortSignal;
-}
-
-/** A step before the current one, with what it recorded. */
-export interface EarlierStep {
-  stepId: string;
-  /** 1-based. */
-  number: number;
-  text: string;
-  /** One line per recorded action, in order (like `PromptState.done`). */
-  done: string[];
-}
-
-/** What the run has recorded so far: this step's actions, and the steps before it that recorded some. */
-export interface Recorded {
-  done: string[];
-  actions: TraceAction[];
-  earlier: EarlierStep[];
 }
 
 /** What a decider may do to the run while it decides. Everything it emits or logs is redacted by the explorer. */
@@ -68,11 +49,11 @@ export interface DeciderHooks {
   /** A new snapshot of the page, taken and redacted the way the explorer takes them (the page changed meanwhile). */
   snapshot(): Promise<Snapshot>;
   /**
-   * Takes the action at `index` (0-based) recorded in step `stepId` (this one or an earlier one) out
-   * of the test. The page keeps its effect. Returns what is recorded now, or undefined when there is
-   * no such action.
+   * Takes the step's recorded action at `index` (0-based, as in `Situation.actions`) out of the
+   * test. The page keeps its effect. Returns what the step has recorded now, or undefined when
+   * there is no such action.
    */
-  removeAction(stepId: string, index: number): Recorded | undefined;
+  removeAction(index: number): { done: string[]; actions: TraceAction[] } | undefined;
 }
 
 export interface Decided {

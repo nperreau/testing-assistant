@@ -25,7 +25,7 @@ export function overlayScript(): string {
 type Message =
   | { type: "choices"; ref: string }
   | { type: "refresh" }
-  | { type: "remove"; stepId: string; index: number }
+  | { type: "remove"; index: number }
   | { type: "answer"; decision: Decision };
 
 interface Active {
@@ -97,10 +97,10 @@ export class OverlayChannel implements CaptureChannel {
         await a.tools.refresh();
         return true;
       case "remove": {
-        const now = a.tools.remove(msg.stepId, msg.index);
+        const now = a.tools.remove(msg.index);
         if (!now) return null;
         // A page loaded later in this turn shows the list as it is now.
-        a.turn = { ...a.turn, done: now.done, lastRecorded: now.lastRecorded, earlier: now.earlier };
+        a.turn = { ...a.turn, done: now.done, lastRecorded: now.lastRecorded };
         return now;
       }
       case "answer":
