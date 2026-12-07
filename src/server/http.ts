@@ -23,7 +23,7 @@ import { ModelError } from "../llm/types.ts";
 import { TestFileError } from "../testfile.ts";
 import { Busy, type RunManager } from "./runs.ts";
 import { ConnectError, connectLink, listModels, modelFor, ProviderSchema, SQUASH_SECRET_ENV, UnknownProfile, type ModelChoice, type SettingsStore } from "./settings.ts";
-import { describeModel, testModel } from "./capabilities.ts";
+import { CapabilityCache, checkModel } from "./capabilities.ts";
 import { checkConnection, normalizeSquashUrl, parseTestCaseRefs, SquashClient, SquashError } from "../squash/client.ts";
 import { importTestCase, type ImportOptions } from "../squash/convert.ts";
 import { NotFound, ValidationError, type Workspace } from "./workspace.ts";
@@ -108,6 +108,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 
 export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
   const { ws, settings, runs } = opts;
+  const capabilityCache = new CapabilityCache(settings.dir);
   const token = randomBytes(24).toString("hex");
   let bundle = await bundleWeb();
   let port = 0;
@@ -152,48 +153,38 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       return json(res, 200, { workspace: resolve(ws.dir), tests: ws.list(), settings: settings.public(), activeRun: runs.current ?? null });
     }
 
-    if (a === "models" && method === "GET") {
+    if (a === "models" && !b && method === "GET") {
       const enabled = settings.get().providers.filter((p) => p.enabled);
-      return json(res, 200, await Promise.all(enabled.map((p) => listModels(p))));
+      const lists = await Promise.all(enabled.map((p) => listModels(p)));
+      for (const l of lists) {
+        const p = enabled.find((x) => x.id === l.providerId)!;
+        for (const m of l.models) if (capabilityCache.get(p, m.id)) m.tested = true;
+      }
+      return json(res, 200, lists);
     }
 
-    // What a provider's model can do, as its server reports it.
-    if (a === "models" && b === "describe" && method === "POST") {
-      const body = (await readJson(req)) as { providerId?: string; model?: string };
-      return json(res, 200, await describeModel(providerOf(body.providerId), modelOf(body.model)));
-    }
-
-    // One real request to see whether the model reasons and the server enforces the JSON schema.
-    if (a === "models" && b === "test" && method === "POST") {
-      const body = (await readJson(req)) as { providerId?: string; model?: string };
+    // What a provider's model can do: its server's description and a live test (cached per model;
+    // `refresh` tests again). The test may load the model.
+    if (a === "models" && b === "check" && method === "POST") {
+      const body = (await readJson(req)) as { providerId?: string; model?: string; refresh?: boolean };
       const gone = new AbortController();
       res.on("close", () => {
         if (!res.writableEnded) gone.abort();
       });
-      return json(res, 200, await testModel(providerOf(body.providerId), modelOf(body.model), gone.signal));
+      return json(res, 200, await checkModel(providerOf(body.providerId), modelOf(body.model), capabilityCache, { refresh: !!body.refresh, signal: gone.signal }));
     }
 
-    // Adds a profile for a provider's model, with what its server reports and what a live test
-    // shows (the server's word wins where both say something).
+    // Adds a profile for a provider's model, with everything known about it (see models/check).
     if (a === "profiles" && !b && method === "POST") {
       const body = (await readJson(req)) as { providerId?: string; model?: string };
       const provider = providerOf(body.providerId);
       const model = modelOf(body.model);
-      const info = await describeModel(provider, model);
       const gone = new AbortController();
       res.on("close", () => {
         if (!res.writableEnded) gone.abort();
       });
-      let test: Awaited<ReturnType<typeof testModel>> | undefined;
-      try {
-        test = await testModel(provider, model, gone.signal);
-        for (const [k, c] of Object.entries(test.capabilities) as [keyof typeof info.capabilities, NonNullable<(typeof info.capabilities)["vision"]>][]) {
-          if (!info.capabilities[k] || info.capabilities[k]!.value === "unknown") info.capabilities[k] = c;
-        }
-      } catch {
-        // The profile is still added; what the test would have shown stays unknown.
-      }
-      return json(res, 201, { ...settings.addProfile(provider.id, model, info), test: test?.summary ?? null });
+      const check = await checkModel(provider, model, capabilityCache, { signal: gone.signal });
+      return json(res, 201, { ...settings.addProfile(provider.id, model, check.info), error: check.error ?? null });
     }
 
     if (a === "providers" && b === "check" && method === "POST") {

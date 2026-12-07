@@ -44,12 +44,14 @@ describe("resolving a profile for a run", () => {
   });
 
   test("its own settings win; reasoning on uses the larger budget", () => {
-    const r = resolveProfile(profile({ reasoning: "on", maxTokens: 800, temperature: 0.5, json: "json-mode", requireReason: true }), settings);
+    const info = yes("reasoning");
+    const r = resolveProfile(profile({ info, reasoning: "on", maxTokens: 800, temperature: 0.5, json: "json-mode", requireReason: true }), settings);
     expect(r).toMatchObject({ reasoning: "on", maxTokens: 4096, temperature: 0.5, json: "json-mode", requireReason: true });
-    expect(resolveProfile(profile({ reasoning: "on", reasoningMaxTokens: 9000 }), settings).maxTokens).toBe(9000);
+    expect(resolveProfile(profile({ info, reasoning: "on", reasoningMaxTokens: 9000 }), settings).maxTokens).toBe(9000);
   });
 
-  test("a model known not to reason gets no switch", () => {
+  test("a model not known to reason gets no switch (its setting is hidden)", () => {
+    expect(resolveProfile(profile({ reasoning: "on" }), settings).reasoning).toBeUndefined();
     const r = resolveProfile(profile({ reasoning: "on", info: { capabilities: { reasoning: { value: "no", source: "test" } } } }), settings);
     expect(r.reasoning).toBeUndefined();
     expect(r.maxTokens).toBe(1024);

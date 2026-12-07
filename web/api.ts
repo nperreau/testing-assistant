@@ -4,7 +4,7 @@
 import type { UiEvent } from "../src/server/runs.ts";
 import type { Profile, ProviderModels, PublicSettings, Settings } from "../src/server/settings.ts";
 import type { ModelInfo } from "../src/server/profiles.ts";
-import type { TestResult } from "../src/server/capabilities.ts";
+import type { CheckResult } from "../src/server/capabilities.ts";
 import type { RunMeta, SaveTest, TestDto, TestSummary } from "../src/server/workspace.ts";
 import type { Trace } from "../src/trace/trace.schema.ts";
 import type { DecisionLogEntry } from "../src/llm/log.ts";
@@ -13,7 +13,7 @@ import type { ImportedTest } from "../src/squash/convert.ts";
 import type { SquashImportResult } from "../src/server/workspace.ts";
 import type { BrowserOption, InstallState } from "../src/browser/browsers.ts";
 
-export type { BrowserOption, InstallState, ImportedTest, SquashImportResult, StepDraft, UiEvent, ModelInfo, Profile, ProviderModels, TestResult, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
+export type { BrowserOption, InstallState, ImportedTest, SquashImportResult, StepDraft, UiEvent, ModelInfo, Profile, ProviderModels, CheckResult, PublicSettings, Settings, RunMeta, SaveTest, TestDto, TestSummary, Trace, DecisionLogEntry };
 export type Provider = PublicSettings["providers"][number];
 export interface SquashConnectInput {
   url: string;
@@ -76,13 +76,15 @@ export const api = {
   /** Turns pasted text into a draft of steps (not saved). Can take a while on local models. */
   draftSteps: (text: string, profileId: string, baseURL: string | undefined, signal?: AbortSignal) =>
     call<StepDraft & { warnings: string[] }>("POST", "draft-steps", { text, profileId, baseURL }, signal),
-  /** What a provider's model can do, as its server reports it. */
-  describeModel: (providerId: string, model: string) => call<ModelInfo>("POST", "models/describe", { providerId, model }),
-  /** One real request: does it reason, does the server enforce the JSON schema. */
-  testModel: (providerId: string, model: string, signal?: AbortSignal) => call<TestResult>("POST", "models/test", { providerId, model }, signal),
-  /** Adds (and saves) a profile for a provider's model, after testing it (one real request). */
+  /**
+   * What a provider's model can do: its server's description plus a live test, cached per model
+   * (`refresh` tests again). The test may load the model.
+   */
+  checkModel: (providerId: string, model: string, refresh: boolean, signal?: AbortSignal) =>
+    call<CheckResult>("POST", "models/check", { providerId, model, refresh }, signal),
+  /** Adds (and saves) a profile for a provider's model, with what checkModel finds. */
   addProfile: (providerId: string, model: string) =>
-    call<{ settings: PublicSettings; profileId: string; test: string | null }>("POST", "profiles", { providerId, model }),
+    call<{ settings: PublicSettings; profileId: string; error: string | null }>("POST", "profiles", { providerId, model }),
   connectProvider: (url: string, name?: string, apiKey?: string) =>
     call<{ settings: PublicSettings; providerId: string; models: { id: string; detail?: string }[]; suggestedModel?: string }>(
       "POST",

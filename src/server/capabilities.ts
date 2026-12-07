@@ -3,6 +3,8 @@
  * from the model's name. Anything else stays "unknown" for the user to set.
  */
 import { DecisionSchema } from "../agent/actions.schema.ts";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createModel, ConfigSchema } from "../config.ts";
 import { LlmDecisionModel } from "../llm/decide.ts";
 import { probeMessages } from "../llm/probe.ts";
@@ -179,4 +181,70 @@ export async function testModel(p: Provider, model: string, signal?: AbortSignal
       `${reasoned ? "It reasoned before answering" : "It answered without reasoning"}${refused}; ` +
       (rejected ? `the server refused a JSON schema (${rejected}).` : "the server accepted a JSON schema."),
   };
+}
+
+// ---------- what a model can do, cached ----------
+
+/**
+ * What live tests found, per model, in `.explorer/capabilities.json`: testing may need the model
+ * loaded, so it is done once per model (the refresh button does it again).
+ */
+export class CapabilityCache {
+  private readonly file: string;
+  private entries: Record<string, { capabilities: Capabilities; testedAt: string }>;
+
+  constructor(dir: string) {
+    this.file = join(dir, "capabilities.json");
+    try {
+      this.entries = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : {};
+    } catch {
+      this.entries = {};
+    }
+  }
+
+  /** The same model on the same server, whatever the provider is called. */
+  private key(p: Provider, model: string) {
+    return `${p.kind} ${p.endpoint.replace(/\/+$/, "")} ${model}`;
+  }
+
+  get(p: Provider, model: string): Capabilities | undefined {
+    return this.entries[this.key(p, model)]?.capabilities;
+  }
+
+  set(p: Provider, model: string, capabilities: Capabilities) {
+    this.entries[this.key(p, model)] = { capabilities, testedAt: new Date().toISOString() };
+    writeFileSync(this.file, JSON.stringify(this.entries, null, 2) + "\n");
+  }
+}
+
+export interface CheckResult {
+  info: ModelInfo;
+  /** The live test's findings came from the cache. */
+  cached: boolean;
+  /** Why the live test didn't work (the server's own description is still in `info`). */
+  error?: string;
+}
+
+/**
+ * Everything known about a model: its server's description, plus the live test's findings, from
+ * the cache unless `refresh` (or never tested). The server's word wins where both say something.
+ */
+export async function checkModel(p: Provider, model: string, cache: CapabilityCache, opts: { refresh?: boolean; signal?: AbortSignal } = {}): Promise<CheckResult> {
+  const info = await describeModel(p, model);
+  let tested = opts.refresh ? undefined : cache.get(p, model);
+  const cached = !!tested;
+  let error: string | undefined;
+  if (!tested) {
+    try {
+      tested = (await testModel(p, model, opts.signal)).capabilities;
+      cache.set(p, model, tested);
+    } catch (e) {
+      if (opts.signal?.aborted) throw e;
+      error = (e as Error).message;
+    }
+  }
+  for (const [k, c] of Object.entries(tested ?? {}) as [keyof Capabilities, Capability][]) {
+    if (!info.capabilities[k] || info.capabilities[k]!.value === "unknown") info.capabilities[k] = c;
+  }
+  return { info, cached, ...(error ? { error } : {}) };
 }

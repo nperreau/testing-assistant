@@ -123,7 +123,7 @@ describe("connecting an API link", () => {
   test("a full chat-completions link works; embeddings are hidden; the loaded model comes first and is suggested", async () => {
     const { status, data } = await connect(`${lmUrl}/v1/chat/completions`);
     expect(status).toBe(200);
-    expect(data.models).toEqual([{ id: "qwen/qwen3.5-9b", detail: "loaded" }, { id: "qwen/qwen3-vl-8b" }]);
+    expect(data.models).toEqual([{ id: "qwen/qwen3.5-9b", detail: "loaded", loaded: true }, { id: "qwen/qwen3-vl-8b", loaded: false }]);
     expect(data.suggestedModel).toBe("qwen/qwen3.5-9b");
     const p = data.settings.providers.find((x: { id: string }) => x.id === data.providerId);
     expect(p).toMatchObject({ kind: "openai-compatible", endpoint: `${lmUrl}/v1`, enabled: true, name: expect.stringContaining("127.0.0.1") });
@@ -170,37 +170,57 @@ describe("model profiles from a connected server", () => {
     return { status: res.status, data: await res.json() };
   };
 
-  test("LM Studio says what a model can do; reasoning stays unknown (never guessed from the name)", async () => {
+  test("a model's check: what LM Studio says plus a live test, cached so the model needn't load again", async () => {
     const { data: c } = await connect(lmUrl);
-    const { status, data } = await post("models/describe", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
-    expect(status).toBe(200);
-    expect(data).toEqual({
+    // The test fails (the server can't answer chats): only what LM Studio said is known.
+    chatStatus = 500;
+    chatBody = JSON.stringify({ error: "no model loaded" });
+    const failed = await post("models/check", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
+    expect(failed.status).toBe(200);
+    expect(failed.data.error).toBeTruthy();
+    expect(failed.data.info).toEqual({
       capabilities: { vision: { value: "yes", source: "server" }, tools: { value: "yes", source: "server" } },
       contextMax: 262144,
       contextLoaded: 8192,
       detail: "Q4_K_M",
     });
-    // A model LM Studio doesn't describe: nothing known.
-    expect((await post("models/describe", { providerId: c.providerId, model: "qwen/qwen3.5-9b" })).data.capabilities).toEqual({});
+
+    chatStatus = 200;
+    chatBody = JSON.stringify({ choices: [{ message: { content: JSON.stringify({ action: "fill", ref: "e6", value: "{{EMAIL}}" }) }, finish_reason: "stop" }] });
+    const first = await post("models/check", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
+    expect(first.data).toMatchObject({ cached: false, info: { capabilities: { reasoning: { value: "no", source: "test" }, structured: { value: "yes", source: "test" } } } });
+
+    // Now cached: no request to the model (which would fail now), and the list says so.
+    chatStatus = 500;
+    const again = await post("models/check", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
+    expect(again.data).toMatchObject({ cached: true, info: { capabilities: { structured: { value: "yes" } } } });
+    expect(again.data.error).toBeUndefined();
+    const lists = await (await fetch(`${ui.url}api/models`, { headers: { "x-ui-token": ui.token } })).json();
+    expect(lists.find((l: { providerId: string }) => l.providerId === c.providerId).models.find((m: { id: string }) => m.id === "qwen/qwen3-vl-8b").tested).toBe(true);
+    // Refresh tests again.
+    const refreshed = await post("models/check", { providerId: c.providerId, model: "qwen/qwen3-vl-8b", refresh: true });
+    expect(refreshed.data.cached).toBe(false);
+    expect(refreshed.data.error).toBeTruthy();
   });
 
   test("adding a model tests it, and saves a profile with settings that follow from what it can do", async () => {
     const { data: c } = await connect(lmUrl);
+    // Another model than the one cached above, so the test runs.
     // The live test: the model reasons, and the server takes the JSON schema.
     chatStatus = 200;
     chatBody = JSON.stringify({
       choices: [{ message: { content: JSON.stringify({ action: "fill", ref: "e6", value: "{{EMAIL}}" }), reasoning_content: "The email field first." }, finish_reason: "stop" }],
     });
-    const { status, data } = await post("profiles", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
+    const { status, data } = await post("profiles", { providerId: c.providerId, model: "qwen/qwen3.5-9b" });
     expect(status).toBe(201);
-    expect(data.test).toMatch(/reasoned/);
+    expect(data.error).toBeNull();
     const p = data.settings.profiles.find((x: { id: string }) => x.id === data.profileId);
-    expect(p).toMatchObject({ name: "qwen3-vl-8b", providerId: c.providerId, model: "qwen/qwen3-vl-8b", screenshots: "always", reasoning: "on" });
-    expect(p.info.capabilities).toMatchObject({ reasoning: { value: "yes", source: "test" }, structured: { value: "yes", source: "test" }, vision: { source: "server" } });
+    expect(p).toMatchObject({ name: "qwen3.5-9b", providerId: c.providerId, model: "qwen/qwen3.5-9b", reasoning: "on" });
+    expect(p.info.capabilities).toEqual({ reasoning: { value: "yes", source: "test" }, structured: { value: "yes", source: "test" } });
     // The same model again is a second profile with its own name.
-    const again = await post("profiles", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
+    const again = await post("profiles", { providerId: c.providerId, model: "qwen/qwen3.5-9b" });
     const p2 = again.data.settings.profiles.find((x: { id: string }) => x.id === again.data.profileId);
-    expect(p2.name).toBe("qwen3-vl-8b (2)");
+    expect(p2.name).toBe("qwen3.5-9b (2)");
     expect(p2.id).not.toBe(p.id);
     expect((await post("profiles", { providerId: "nope", model: "x" })).status).toBe(400);
   });

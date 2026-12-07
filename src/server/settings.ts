@@ -236,7 +236,11 @@ export function migrateToProfiles(s: Settings): Settings {
 export interface ProviderModels {
   providerId: string;
   ok: boolean;
-  models: { id: string; detail?: string }[];
+  /**
+   * `loaded`: whether the server has it in memory (absent when the server can't tell).
+   * `tested`: its capabilities are cached, so making a profile needn't load it.
+   */
+  models: { id: string; detail?: string; loaded?: boolean; tested?: boolean }[];
   error?: string;
 }
 
@@ -248,10 +252,13 @@ export async function listModels(p: Provider, timeoutMs = 4000, apiKey?: string)
       const res = await fetch(`${base.replace(/\/(v1|api)$/, "")}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { models?: { name: string; details?: { parameter_size?: string } }[] };
+      const running = await ollamaRunning(base.replace(/\/(v1|api)$/, ""));
       return {
         providerId: p.id,
         ok: true,
-        models: (data.models ?? []).map((m) => ({ id: m.name, detail: m.details?.parameter_size })).sort((a, b) => a.id.localeCompare(b.id)),
+        models: (data.models ?? [])
+          .map((m) => ({ id: m.name, detail: m.details?.parameter_size, ...(running ? { loaded: running.has(m.name) } : {}) }))
+          .sort((a, b) => a.id.localeCompare(b.id)),
       };
     }
     const headers: Record<string, string> = {};
@@ -262,14 +269,18 @@ export async function listModels(p: Provider, timeoutMs = 4000, apiKey?: string)
     if (res.status === 404) throw new Error(`no API at ${base}/models (is this the server's API address?)`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as { data?: { id: string }[] };
-    let models = (data.data ?? []).map((m) => ({ id: m.id, detail: undefined as string | undefined }));
+    let models: ProviderModels["models"] = (data.data ?? []).map((m) => ({ id: m.id }));
 
     // LM Studio also has its own REST API saying which models are loaded and which are embeddings.
     const info = await lmStudioModels(base, headers);
     if (info) {
       models = models
         .filter((m) => info.get(m.id)?.type !== "embeddings")
-        .map((m) => ({ id: m.id, detail: info.get(m.id)?.state === "loaded" ? "loaded" : undefined }));
+        .map((m) => {
+          const state = info.get(m.id)?.state;
+          const loaded = state === "loaded" ? true : state === "not-loaded" ? false : undefined;
+          return { id: m.id, ...(loaded ? { detail: "loaded" } : {}), ...(loaded !== undefined ? { loaded } : {}) };
+        });
     } else {
       models = models.filter((m) => !/(^|[-_/])embed/i.test(m.id));
     }
@@ -277,6 +288,18 @@ export async function listModels(p: Provider, timeoutMs = 4000, apiKey?: string)
     return { providerId: p.id, ok: true, models };
   } catch (e) {
     return { providerId: p.id, ok: false, models: [], error: networkError(e) };
+  }
+}
+
+/** Ollama's /api/ps: the models in memory (undefined when it doesn't say). */
+async function ollamaRunning(root: string): Promise<Set<string> | undefined> {
+  try {
+    const res = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as { models?: { name?: string }[] };
+    return Array.isArray(data.models) ? new Set(data.models.map((m) => m.name ?? "")) : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -412,8 +435,8 @@ export class UnknownProfile extends Error {}
 /** A profile's settings with the "Model behavior" defaults filled in. */
 export function resolveProfile(profile: Profile, settings: Settings): ResolvedProfile {
   const provider = settings.providers.find((x) => x.id === profile.providerId);
-  // A model known not to reason gets no switch (some servers reject it).
-  const canReason = profile.info.capabilities.reasoning?.value !== "no";
+  // Only a model known to reason gets the switch (some servers reject it; the setting is hidden otherwise).
+  const canReason = profile.info.capabilities.reasoning?.value === "yes";
   const reasoning = profile.reasoning !== "default" && canReason ? profile.reasoning : undefined;
   const maxTokens = profile.maxTokens ?? settings.maxTokens;
   return {
