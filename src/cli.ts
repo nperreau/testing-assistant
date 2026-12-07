@@ -180,8 +180,10 @@ async function cmdExplore(args: string[]) {
   if (o.decider !== undefined && o.decider !== "ai" && o.decider !== "human") throw new UsageError("--decider must be ai or human");
   const human = o.decider === "human";
   let decider: Decider;
+  // The overlay's Stop: the steps done so far are kept, the rest stay "not-run".
+  const stop = new AbortController();
   if (human) {
-    decider = new HumanDecider(new OverlayChannel());
+    decider = new HumanDecider(new OverlayChannel({ onStop: () => stop.abort() }));
   } else {
     const model = createModel(modelSelection(o), config, { onWarning: warn });
     decider = new AiDecider(model, {
@@ -193,6 +195,7 @@ async function cmdExplore(args: string[]) {
   const result = await explore({
     test,
     decider,
+    signal: stop.signal,
     // A person picks in the browser window: it has to be visible.
     headed: human || o.headed,
     channel: o.channel ?? config.browser.channel,

@@ -16,7 +16,7 @@
 // snapshot and locators don't see it; and it is taken out of the document between turns.
 //
 // `targetFor(el)` → { el, ref, role } | undefined   (tags.ts)
-// `cfg`: { binding, tagProp, genProp, controls }
+// `cfg`: { binding, tagProp, genProp, controls, canStop }
 (targetFor, cfg) => {
   if (window.top !== window || window.__explorerOverlay) return;
 
@@ -38,6 +38,8 @@
   let vfocus = null; // the popup part that looks focused ("ok", "cancel", "choice:1", "checked"), the real focus staying in the page
   let removing = false; // a recorded action is being removed: the list is about to change
   let listScroll = null; // where the recorded list was scrolled, to keep it there after a removal
+  let confirmStop = false; // the bar asks "stop the run?"
+  let stopping = false; // Stop was confirmed: the run is ending
 
   // ---------- DOM ----------
   const host = document.createElement("explorer-capture");
@@ -70,6 +72,9 @@
     button { background: #30363d; color: #f0f3f6; border: 1px solid #484f58; border-radius: 5px; padding: 3px 9px; cursor: pointer; }
     button:hover { background: #3b434b; }
     button.primary { background: #0a84ff; border-color: #0a84ff; }
+    button.danger { background: #5a1e1e; border-color: #a33; }
+    button.danger:hover { background: #7a2626; }
+    .row .end { margin-left: auto; }
     input[type=text], select { background: #0d1117; color: #f0f3f6; border: 1px solid #484f58; border-radius: 5px; padding: 3px 6px; min-width: 0; }
     input[type=text] { flex: 1; }
     .popup { position: fixed; display: none; pointer-events: auto; width: 340px; background: #1f2328; color: #f0f3f6; border-radius: 8px;
@@ -218,7 +223,20 @@
     if (list) list.scrollTop = listScroll ?? list.scrollHeight;
     listScroll = null;
     if (sent) {
-      fill(bar, h("div", { class: "hint" }, "Recording…"));
+      fill(bar, h("div", { class: "hint" }, stopping ? "Stopping the run…" : "Recording…"));
+      return;
+    }
+    if (confirmStop) {
+      fill(
+        bar,
+        h(
+          "div",
+          { class: "row" },
+          h("span", {}, "Stop the run? The steps done so far are kept; this one isn't."),
+          h("button", { class: "danger", "data-act": "stop-ok" }, "Stop ⏎"),
+          h("button", { "data-act": "stop-cancel" }, "Keep recording"),
+        ),
+      );
       return;
     }
     if (prompt) {
@@ -242,6 +260,7 @@
         h("button", { "data-act": "url" }, "Check the URL…"),
         h("button", { "data-act": "fail" }, "Can't do this step…"),
         h("button", { "data-act": "move", title: "Move this bar" }, barAtBottom ? "↑" : "↓"),
+        cfg.canStop ? h("button", { class: "danger end", "data-act": "stop", title: "Stop the run: the steps done so far are kept" }, "■ Stop") : null,
       ),
     );
   };
@@ -417,8 +436,22 @@
     answer(field && field in picked.edits ? { ...choice.decision, [field]: picked.edits[field] } : choice.decision, thenDone);
   };
 
+  /** Ends the run (confirmed): the steps done so far are kept, this one stops where it is. */
+  const stopRun = () => {
+    confirmStop = false;
+    stopping = true;
+    sent = true;
+    picked = null;
+    prompt = null;
+    vfocus = null;
+    message = "";
+    draw();
+    send({ type: "stop" });
+  };
+
   const cancel = () => {
-    if (prompt) prompt = null;
+    if (confirmStop) confirmStop = false;
+    else if (prompt) prompt = null;
     else if (picked) {
       picked = null;
       stack = [];
@@ -478,6 +511,7 @@
     };
     prompt = { act, ...prompts[act] };
     picked = null;
+    confirmStop = false;
     draw();
   };
 
@@ -533,7 +567,15 @@
     else if (act === "done") answer({ action: "done" });
     else if (act === "goto" || act === "press" || act === "url" || act === "fail") startPrompt(act);
     else if (act === "prompt-ok") confirmPrompt(e.ctrlKey || e.metaKey);
-    else if (act === "prompt-cancel" || act === "cancel") cancel();
+    else if (act === "stop") {
+      confirmStop = true;
+      picked = null;
+      prompt = null;
+      vfocus = null;
+      message = "";
+      draw();
+    } else if (act === "stop-ok") stopRun();
+    else if (act === "prompt-cancel" || act === "cancel" || act === "stop-cancel") cancel();
     else if (act === "ok") confirmPick(e.ctrlKey || e.metaKey);
     else if (act === "move") {
       barAtBottom = !barAtBottom;
@@ -554,7 +596,8 @@
       e.preventDefault();
       // Ctrl+Enter: OK, then the step is done.
       const thenDone = e.ctrlKey || e.metaKey;
-      if (prompt) confirmPrompt(thenDone);
+      if (confirmStop) stopRun();
+      else if (prompt) confirmPrompt(thenDone);
       else if (picked && picked.info) confirmPick(thenDone);
       else if (!picked && thenDone) answer({ action: "done" });
     } else if (e.key === "Tab") {
@@ -591,6 +634,10 @@
 
   const onClick = async (e) => {
     if (prompt || sent) return;
+    if (confirmStop) {
+      cancel();
+      return;
+    }
     if (picked) {
       cancel();
       return;
@@ -612,6 +659,10 @@
   const onKey = (e) => {
     if (sent || popupKey(e)) return;
     if (e.key === "Escape") return cancel();
+    if (confirmStop) {
+      if (e.key === "Enter" && !e.altKey) stopRun();
+      return;
+    }
     // Ctrl+Enter with nothing picked: the step is done, as its button says.
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey && !picked && !prompt) return answer({ action: "done" });
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
@@ -688,6 +739,7 @@
       prompt = null;
       vfocus = null;
       message = "";
+      confirmStop = stopping = false;
       stack = [];
       dirty = false;
       lastRefresh = Date.now();
@@ -724,6 +776,8 @@
         choice: picked && picked.info ? picked.index : null,
         message,
         prompt: prompt ? prompt.act : null,
+        confirmStop,
+        stopping,
         /** What has the real focus: the data-act of the focused part of the overlay (null: the page has it). */
         focus: root.activeElement ? root.activeElement.getAttribute("data-act") : null,
         /** The part that only looks focused ("ok", "choice:1"…), the real focus staying in the page. */

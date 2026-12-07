@@ -33,6 +33,8 @@ afterAll(async () => site?.close());
 interface OverlayState {
   turn: boolean;
   sent: boolean;
+  confirmStop: boolean;
+  stopping: boolean;
   hover: string | null;
   picked: string | null;
   choices: string[] | null;
@@ -116,6 +118,8 @@ async function run(testFile: string, plan: Record<string, Move[]>, extra: { befo
   const turns: HumanTurn[] = [];
   const cursor = new Map<string, number>();
   const overlay = new OverlayChannel({
+    // The bar's Stop ends the run, as in the app.
+    onStop: () => stop.abort(),
     onTurn: (turn, page) => {
       turns.push(turn);
       const i = cursor.get(turn.stepId) ?? 0;
@@ -305,6 +309,42 @@ describe("capture overlay", () => {
     const removed = r.events.filter((e) => e.type === "action-removed");
     expect(removed.map((e) => e.actionId)).toEqual(["s2.a1", "s3.a1"]);
     expect(r.stats.actions).toBe(5);
+  });
+
+  test("Stop in the bar ends the run, once confirmed: the steps done are kept, the rest aren't run", async () => {
+    const r = await run(join(CASES, "login.yaml"), {
+      s1: [goTo("/login"), done],
+      s2: [
+        async (page) => {
+          await pick(page, page.getByLabel("Email"));
+          await retype(page, "{{EMAIL}}");
+          await page.keyboard.press("Enter");
+        },
+        async (page) => {
+          // Stop asks first; Esc (or a click in the page) keeps recording.
+          await clickOverlay(page, '[data-act="stop"]');
+          expect(await state(page)).toMatchObject({ confirmStop: true, sent: false, focus: null });
+          expect((await state(page)).text).toContain("Stop the run?");
+          await page.keyboard.press("Escape");
+          expect(await state(page)).toMatchObject({ confirmStop: false, sent: false });
+          await clickOverlay(page, '[data-act="stop"]');
+          const c = await center(page.getByLabel("Password"));
+          await page.mouse.click(c.x, c.y);
+          expect(await state(page)).toMatchObject({ confirmStop: false, picked: null, sent: false });
+          // Confirmed with the button (Enter does it too).
+          await clickOverlay(page, '[data-act="stop"]');
+          await clickOverlay(page, '[data-act="stop-ok"]');
+        },
+      ],
+    });
+    expect(r.trace.status).toBe("incomplete");
+    const [s1, s2, s3] = r.trace.steps;
+    expect(s1!.status).toBe("passed");
+    expect(s2).toMatchObject({ status: "failed", failure: "stopped by the user" });
+    expect(s3!.status).toBe("not-run");
+    // No turn after the stop.
+    expect(r.turns.filter((t) => t.stepId === "s2")).toHaveLength(2);
+    expect(r.turns.some((t) => t.stepId === "s3")).toBe(false);
   });
 
   test("preferences: a select, a custom dropdown, a checkbox, a status; the page is held back meanwhile", async () => {

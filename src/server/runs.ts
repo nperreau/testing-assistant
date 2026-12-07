@@ -113,7 +113,8 @@ export class RunManager {
     let decider: Decider;
     let resolved: ReturnType<typeof modelFor>["resolved"];
     if ("decider" in choice) {
-      decider = new HumanDecider(this.opts.human?.channel() ?? new OverlayChannel());
+      // The overlay's Stop ends the run as the app's Stop does.
+      decider = new HumanDecider(this.opts.human?.channel() ?? new OverlayChannel({ onStop: () => this.stop(runId) }));
       headed = this.opts.human?.headed ?? true;
     } else {
       const built = modelFor(choice, s, (m) => warnings.push(m));

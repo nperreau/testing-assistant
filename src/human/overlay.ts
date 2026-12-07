@@ -6,6 +6,7 @@
  * changed, mark it again", and the person's answer (with Ctrl+Enter, "and then the step is done":
  * the step's next turn answers "done" by itself once the action was recorded). Between turns the
  * overlay is out of the page, so the explorer's actions, locator checks and screenshots never see it.
+ * Its Stop button ends the run through `onStop`, as the app's Stop does.
  */
 import { readFileSync } from "node:fs";
 import type { Page } from "playwright";
@@ -17,9 +18,12 @@ export const BINDING = "__explorerCapture";
 
 const PAGE_SCRIPT = readFileSync(new URL("./overlay.page.js", import.meta.url), "utf8").trim().replace(/;\s*$/, "");
 
-/** The overlay as a script for the page: installs `window.__explorerOverlay` (top frame only, once). */
-export function overlayScript(): string {
-  const cfg = { binding: BINDING, tagProp: TAG_PROP, genProp: GEN_PROP, controls: CONTROL_ROLES };
+/**
+ * The overlay as a script for the page: installs `window.__explorerOverlay` (top frame only, once).
+ * `canStop`: the bar has a Stop button (the channel has a run to stop).
+ */
+export function overlayScript(canStop = false): string {
+  const cfg = { binding: BINDING, tagProp: TAG_PROP, genProp: GEN_PROP, controls: CONTROL_ROLES, canStop };
   return `(${PAGE_SCRIPT})(${targetForElementSource}, ${JSON.stringify(cfg)});`;
 }
 
@@ -27,6 +31,7 @@ type Message =
   | { type: "choices"; ref: string }
   | { type: "refresh" }
   | { type: "remove"; index: number }
+  | { type: "stop" }
   | { type: "answer"; decision: Decision; thenDone?: boolean };
 
 interface Active {
@@ -39,6 +44,11 @@ interface Active {
 export interface OverlayChannelOptions {
   /** Called when a turn is shown (the UI says "your turn"; tests drive the page from here). */
   onTurn?: (turn: HumanTurn, page: Page) => void;
+  /**
+   * The person pressed Stop in the bar: end the run (abort its signal; `ask` then rejects like any
+   * stop). Without it the bar has no Stop button.
+   */
+  onStop?: () => void;
 }
 
 export class OverlayChannel implements CaptureChannel {
@@ -76,7 +86,7 @@ export class OverlayChannel implements CaptureChannel {
     if (this.installed.has(page)) return;
     this.installed.add(page);
     await page.exposeBinding(BINDING, (source, msg: Message) => this.onMessage(source.page, msg));
-    const script = overlayScript();
+    const script = overlayScript(!!this.opts.onStop);
     await page.addInitScript(script);
     // The page already open doesn't run init scripts: install it there too.
     await page.evaluate(script);
@@ -111,6 +121,9 @@ export class OverlayChannel implements CaptureChannel {
         a.turn = { ...a.turn, done: now.done, lastRecorded: now.lastRecorded };
         return now;
       }
+      case "stop":
+        this.opts.onStop?.();
+        return true;
       case "answer":
         this.finishAfter = msg.thenDone ? { stepId: a.turn.stepId, recorded: a.turn.done.length } : undefined;
         a.resolve(msg.decision);
