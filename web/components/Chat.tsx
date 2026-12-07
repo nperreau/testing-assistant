@@ -22,6 +22,14 @@ type DecidedEvent = Extract<UiEvent, { type: "decided" }>;
 type ThinkingEvent = Extract<UiEvent, { type: "thinking" }>;
 type PausedEvent = Extract<UiEvent, { type: "paused" }>;
 type Usage = NonNullable<DecidedEvent["usage"]>;
+type Highlight = NonNullable<ActionEvent["highlight"]>;
+/** A screenshot to show full size: with the action's box, and the after-shot when the box is on a shot from before. */
+interface ShotView {
+  url: string;
+  highlight?: Highlight;
+  /** The page after the action, when `url` is the shot from just before it. */
+  afterUrl?: string;
+}
 
 interface Props {
   testId: string;
@@ -71,7 +79,7 @@ export function Chat(props: Props) {
     localStorage.setItem(REASONING_KEY, r);
   };
   const [starting, setStarting] = useState(false);
-  const [image, setImage] = useState<string | null>(null);
+  const [image, setImage] = useState<ShotView | null>(null);
   const [prompt, setPrompt] = useState<{ n: number; entry?: DecisionLogEntry; error?: string } | null>(null);
   const [connecting, setConnecting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -359,7 +367,16 @@ export function Chat(props: Props) {
       )}
       {image && (
         <Modal title="Screenshot" onClose={() => setImage(null)} wide>
-          <img className="shot-full" src={image} alt="The page after this action" />
+          {image.afterUrl ? (
+            <>
+              <p className="shot-caption muted small">Before the action: the box is the element it used.</p>
+              <Shot className="shot-full" url={image.url} highlight={image.highlight} alt="The page just before this action" />
+              <p className="shot-caption muted small">After the action:</p>
+              <img className="shot-full" src={image.afterUrl} alt="The page after this action" />
+            </>
+          ) : (
+            <Shot className="shot-full" url={image.url} highlight={image.highlight} alt="The page after this action" />
+          )}
         </Modal>
       )}
       {prompt && (
@@ -503,7 +520,7 @@ interface MessagesProps {
   live: boolean;
   testId: string;
   runId: string | null;
-  onImage(url: string): void;
+  onImage(shot: ShotView): void;
   onPrompt(n: number): void;
 }
 
@@ -595,6 +612,13 @@ function Messages({ events, thinking, reasoning, allPassed, live, testId, runId,
       case "action": {
         actions.push(e);
         const url = shot(e.screenshot);
+        const hl = e.highlight;
+        const hlUrl = shot(hl?.screenshot);
+        const view: ShotView | undefined = hl && hlUrl
+          ? { url: hlUrl, highlight: hl, afterUrl: hl.moment === "before" ? url : undefined }
+          : url
+            ? { url }
+            : undefined;
         const a = e.trace;
         const target = "target" in a ? a.target : undefined;
         out.push(
@@ -628,9 +652,9 @@ function Messages({ events, thinking, reasoning, allPassed, live, testId, runId,
                 {callInfo(e.decision)}
               </div>
             </div>
-            {url && (
-              <button className="thumb" onClick={() => onImage(url)} title="Show screenshot">
-                <img src={url} alt="" loading="lazy" />
+            {view && (
+              <button className={`thumb${view.highlight ? " fit" : ""}`} onClick={() => onImage(view)} title="Show screenshot">
+                <Shot url={view.url} highlight={view.highlight} alt="" lazy />
               </button>
             )}
           </div>,
@@ -674,7 +698,7 @@ function Messages({ events, thinking, reasoning, allPassed, live, testId, runId,
                 {restInfo.length > 0 && <div className="meta-row">{restInfo}</div>}
               </div>
               {url && (
-                <button className="thumb" onClick={() => onImage(url)} title="Show screenshot">
+                <button className="thumb" onClick={() => onImage({ url })} title="Show screenshot">
                   <img src={url} alt="" loading="lazy" />
                 </button>
               )}
@@ -1013,4 +1037,18 @@ function tokenStatus(events: UiEvent[]): TokenStatus | null {
         detail: `At least ${num(total)} tokens: ${parts}. The server didn't (fully) report ${uncounted} of the calls.`,
       }
     : { known: true, short: `${short(total)} tokens`, detail: `${num(total)} tokens: ${parts}.` };
+}
+
+/** A screenshot, with a box over the action's element when there is one. */
+function Shot({ url, highlight, alt, className, lazy }: { url: string; highlight?: Highlight; alt: string; className?: string; lazy?: boolean }) {
+  const img = <img className={highlight ? undefined : className} src={url} alt={alt} loading={lazy ? "lazy" : undefined} />;
+  if (!highlight) return img;
+  const { box, viewport } = highlight;
+  const pct = (n: number) => `${n * 100}%`;
+  return (
+    <span className={`shot-frame ${className ?? ""}`} style={{ aspectRatio: `${viewport.width} / ${viewport.height}` }}>
+      {img}
+      <span className="shot-box" style={{ left: pct(box.x), top: pct(box.y), width: pct(box.width), height: pct(box.height) }} aria-hidden />
+    </span>
+  );
 }

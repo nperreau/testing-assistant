@@ -65,7 +65,8 @@ export function urlMatches(actual: string, expected: string, baseURL: string): b
   return !expected.includes("?") || a.search === e.search;
 }
 
-function live(ctx: ExecContext, target: Target): PWLocator {
+/** The live element a target points to, with the values filled in: what execute() acts on. */
+export function live(ctx: ExecContext, target: Target): PWLocator {
   return toPlaywright(ctx.page, substituteDeep(target.locator, ctx.values));
 }
 

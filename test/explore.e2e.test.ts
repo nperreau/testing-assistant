@@ -87,6 +87,30 @@ describe("explorer with the scripted model", () => {
     expect(readFileSync(r.logPath, "utf8")).toContain("{{PASSWORD}}");
   });
 
+  test("screenshots box the element each action used, on the shot taken while it was on screen", async () => {
+    const shots = join(tmp, "shots-highlight");
+    const r = await run(join(CASES, "login.yaml"), join(CASES, "login.decisions.json"), {}, { screenshotDir: shots });
+    const actions = r.events.filter((e): e is Extract<ExploreEvent, { type: "action" }> => e.type === "action");
+    const byId = new Map(actions.map((e) => [e.actionId, e]));
+
+    // goto: no element, no box.
+    expect(byId.get("s1.a1")!.highlight).toBeUndefined();
+    // fill: the field is still there, so the box goes on the after-shot.
+    const fill = byId.get("s2.a1")!.highlight!;
+    expect(fill).toMatchObject({ moment: "after", screenshot: "s2.a1.jpg", viewport: { width: 1280, height: 720 } });
+    expect(fill.box.width).toBeGreaterThan(0);
+    expect(fill.box.x + fill.box.width).toBeLessThanOrEqual(1);
+    // click "Sign in" leaves the page: the box goes on the shot from just before the click.
+    const click = byId.get("s2.a3")!;
+    expect(click.highlight).toMatchObject({ moment: "before", screenshot: "s2.a3-before.jpg" });
+    expect(click.screenshot).toBe("s2.a3.jpg");
+    expect(existsSync(join(shots, "s2.a3-before.jpg"))).toBe(true);
+    // An assertion on an element boxes it too.
+    expect(byId.get("s3.a1")!.highlight?.moment).toBe("after");
+    // No before-shot is saved when the after-shot has the box.
+    expect(readdirSync(shots).filter((f) => f.endsWith("-before.jpg"))).toEqual(["s2.a3-before.jpg"]);
+  });
+
   test("profile: starts from the saved login state", async () => {
     expect(login).toBeDefined();
     const r = await run(join(CASES, "profile.yaml"), join(CASES, "profile.decisions.json"), { useStatePath: statePath });

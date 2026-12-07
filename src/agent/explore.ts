@@ -8,11 +8,13 @@
  */
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
+import { highlightTarget, measure, type Box, type Highlight } from "../browser/highlight.ts";
 import { launchBrowser } from "../browser/launch.ts";
 import { LocatorError, synthesizeTarget, textTarget } from "../browser/locators.ts";
-import { execute, LoadTimeoutError, runSetup, shortError, VerifyError, type ExecContext } from "../browser/perform.ts";
+import { execute, live, LoadTimeoutError, runSetup, shortError, VerifyError, type ExecContext } from "../browser/perform.ts";
 import { RefError, resolveRef } from "../browser/refs.ts";
 import { diff, DEFAULT_SETTLE, hasEffect, navigationWatcher, observe, settle, type SettleOptions } from "../browser/settle.ts";
 import { describe, isInIframe, renderSnapshotWithInfo, takeSnapshot, type Snapshot } from "../browser/snapshot.ts";
@@ -84,6 +86,8 @@ export type ExploreEvent =
       decision: number;
       /** File name of a screenshot taken after the action (in `screenshotDir`). */
       screenshot?: string;
+      /** Where the action's element is on a screenshot (this one, or one from just before the action). */
+      highlight?: Highlight;
       /** The recorded action itself (locator, value, fingerprint, observed effect). */
       trace: TraceAction;
     }
@@ -426,6 +430,10 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           }
 
           await opts.beforeAction?.(action, page);
+          // Where the element is now, with a shot to go with it, in case it's gone after the action.
+          const boxed = opts.screenshotDir ? highlightTarget(action) : undefined;
+          const locateBoxed = () => live(ctx, boxed!);
+          const beforeShot = boxed && (await shootBefore(page, locateBoxed));
           const before = await observe(page);
           const nav = navigationWatcher(page);
           try {
@@ -456,7 +464,16 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           // The page may have changed: earlier failures say nothing about it any more.
           failed.length = 0;
           failuresInARow = 0;
+          // The box goes on the after-shot when the element is still on screen. After a navigation
+          // the same locator may find a different element, so then it's the before-shot.
+          const afterBox = boxed && !observed.urlChanged ? await measure(page, locateBoxed) : undefined;
           const screenshot = await shoot(page, opts.screenshotDir, action.id);
+          let highlight: Highlight | undefined;
+          if (afterBox && screenshot) highlight = { screenshot, ...afterBox, moment: "after" };
+          else if (beforeShot) {
+            const file = await saveShot(opts.screenshotDir, `${action.id}-before`, beforeShot.image);
+            if (file) highlight = { screenshot: file, box: beforeShot.box, viewport: beforeShot.viewport, moment: "before" };
+          }
           emit({
             type: "action",
             stepId: step.id,
@@ -467,6 +484,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             reason: decision.reason,
             decision: decisionIndex,
             screenshot,
+            highlight,
             trace: action,
           });
         } catch (e) {
@@ -548,6 +566,29 @@ async function shoot(page: Page, dir: string | undefined, name: string): Promise
   const file = `${name}.jpg`;
   try {
     await page.screenshot({ path: join(dir, file), type: "jpeg", quality: 60, timeout: 5000 });
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The element's box and a shot of the page, kept in memory: only saved if the box can't go on the after-shot. */
+async function shootBefore(page: Page, locate: () => Locator): Promise<{ image: Buffer; box: Box; viewport: Highlight["viewport"] } | undefined> {
+  const m = await measure(page, locate);
+  if (!m) return undefined;
+  try {
+    return { image: await page.screenshot({ type: "jpeg", quality: 60, timeout: 5000 }), ...m };
+  } catch {
+    return undefined;
+  }
+}
+
+async function saveShot(dir: string | undefined, name: string, image: Buffer): Promise<string | undefined> {
+  if (!dir) return undefined;
+  const file = `${name}.jpg`;
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, file), image);
     return file;
   } catch {
     return undefined;
