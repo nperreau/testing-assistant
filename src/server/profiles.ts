@@ -31,7 +31,7 @@ export const CAPABILITY_LABELS: Record<CapabilityName, { icon: string; label: st
   vision: { icon: "👁", label: "Vision", help: "Can look at images. Not used yet: screenshots will be sent to vision models later." },
   reasoning: { icon: "🧠", label: "Reasoning", help: "Can think before answering. Its profile chooses whether it does." },
   tools: { icon: "🔧", label: "Tools", help: "Can call tools. Not used by the explorer yet." },
-  structured: { icon: "{ }", label: "Structured output", help: "The server can force answers to follow a JSON schema." },
+  structured: { icon: "{ }", label: "JSON schema", help: "The server accepts a JSON schema for the answer (JSON output \"Automatic\" then sends one)." },
 };
 
 export const capabilityOf = (info: ModelInfo | undefined, k: CapabilityName): CapabilityValue => info?.capabilities[k]?.value ?? "unknown";

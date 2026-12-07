@@ -135,9 +135,9 @@ export interface TestResult {
 }
 
 /**
- * One real request (the "fill the login form" probe) with reasoning on and the JSON schema
- * enforced by the server. Shows whether the model reasons and whether the server enforces the
- * schema. Costs one request's tokens.
+ * One real request (the "fill the login form" probe) with reasoning on and a JSON schema in the
+ * request. Shows whether the model reasons, and whether the server accepts a JSON schema (not
+ * whether it enforces it: a good model answers validly either way). Costs one request's tokens.
  */
 export async function testModel(p: Provider, model: string, signal?: AbortSignal): Promise<TestResult> {
   const warnings: string[] = [];
@@ -158,35 +158,25 @@ export async function testModel(p: Provider, model: string, signal?: AbortSignal
   );
   if (!(m instanceof LlmDecisionModel)) throw new Error("this model can't be tested");
   const started = Date.now();
-  const capabilities: Capabilities = {};
   const test = (v: boolean): Capability => ({ value: v ? "yes" : "no", source: "test" });
+  let attempts;
+  let usage;
+  let rejected: string | undefined;
   try {
     const res = await m.decideWith(probeMessages("v1"), DecisionSchema, undefined, signal);
-    const reasoned = res.attempts.some((a) => a.reasoning) || (res.usage?.reasoningTokens ?? 0) > 0;
-    // An enforced schema gives a valid answer the first time.
-    const enforced = res.attempts.length === 1;
-    capabilities.reasoning = test(reasoned);
-    capabilities.structured = test(enforced);
-    const refused = warnings.some((w) => /reasoning/.test(w)) ? " (the server refused the reasoning switch)" : "";
-    return {
-      capabilities,
-      latencyMs: Date.now() - started,
-      summary:
-        `${reasoned ? "It reasoned before answering" : "It answered without reasoning"}${refused}, ` +
-        (enforced ? "and the server kept the answer to the JSON schema." : "and needed a retry to follow the JSON schema, so the server doesn't enforce it."),
-    };
+    ({ attempts, usage } = res);
   } catch (e) {
     if (!(e instanceof ModelError)) throw new Error(networkError(e));
-    const reasoned = e.attempts.some((a) => a.reasoning) || (e.usage?.reasoningTokens ?? 0) > 0;
-    capabilities.reasoning = test(reasoned);
-    const rejected = e.message.startsWith("request rejected");
-    capabilities.structured = test(false);
-    return {
-      capabilities,
-      latencyMs: Date.now() - started,
-      summary: rejected
-        ? `The server refused a JSON schema (${e.message}). ${reasoned ? "It reasoned." : ""}`.trim()
-        : `${reasoned ? "It reasoned, but its" : "Its"} answer didn't follow the JSON schema, so the server doesn't enforce it.`,
-    };
+    ({ attempts, usage } = e);
+    if (e.message.startsWith("request rejected")) rejected = e.message;
   }
+  const reasoned = attempts.some((a) => a.reasoning) || (usage?.reasoningTokens ?? 0) > 0;
+  const refused = warnings.some((w) => /reasoning/.test(w)) ? " (the server refused the reasoning switch)" : "";
+  return {
+    capabilities: { reasoning: test(reasoned), structured: test(!rejected) },
+    latencyMs: Date.now() - started,
+    summary:
+      `${reasoned ? "It reasoned before answering" : "It answered without reasoning"}${refused}; ` +
+      (rejected ? `the server refused a JSON schema (${rejected}).` : "the server accepted a JSON schema."),
+  };
 }

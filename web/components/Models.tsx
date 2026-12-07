@@ -389,7 +389,7 @@ function EditProfile({
             className="btn ghost small"
             onClick={() => void test()}
             disabled={detecting}
-            title="Sends one real request (a login page) to see whether it reasons and whether the server enforces the JSON schema. Uses tokens; may load the model first."
+            title="Sends one real request (a login page) to see whether it reasons and whether the server accepts a JSON schema. Uses tokens; may load the model first."
           >
             Test the model
           </button>
