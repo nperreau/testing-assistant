@@ -506,7 +506,6 @@ details.thought pre {
 .cap.unknown { border-style: dashed; background: transparent; }
 .caps.edit .cap { cursor: pointer; padding: 4px 10px; font-size: 13px; }
 .cap-state { font-weight: 600; }
-.caps-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .profile-edit h4 { margin-top: 16px; }
 .profile-edit .segmented { align-self: flex-start; }
 .pick-list { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; max-height: 50vh; overflow: auto; }
@@ -514,3 +513,7 @@ details.thought pre {
 .pick-row { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; border: 0; background: transparent; color: var(--text); padding: 6px 8px; border-radius: 6px; cursor: pointer; font: inherit; }
 .pick-row:hover:not(:disabled) { background: var(--panel-2); }
 .pick-row:disabled { cursor: default; opacity: .7; }
+.caps-head { display: flex; align-items: center; gap: 6px; margin-top: 16px; }
+.caps-head h4 { margin: 0; }
+.icon.spinning { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }

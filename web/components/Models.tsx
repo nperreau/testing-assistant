@@ -366,6 +366,16 @@ function EditProfile({
     }
   };
 
+  // Refresh: ask the server and test the model, together.
+  const busy = detecting || testing;
+  const refresh = () => {
+    void detect();
+    onTest();
+  };
+  const stop = () => {
+    if (testState?.running) testState.abort.abort();
+  };
+
   const reasoning = capabilityOf(p.info, "reasoning");
   const vision = capabilityOf(p.info, "vision");
   const ollama = provider?.kind === "ollama";
@@ -389,7 +399,23 @@ function EditProfile({
         {p.info.detail ? ` · ${p.info.detail}` : ""}
       </div>
 
-      <h4>What it can do</h4>
+      <div className="caps-head">
+        <h4>Capabilities</h4>
+        {busy ? (
+          <button className="icon spinning" onClick={stop} title="Checking: asking the server and testing the model. Click to stop." aria-label="Stop checking">
+            ⟳
+          </button>
+        ) : (
+          <button
+            className="icon"
+            onClick={refresh}
+            title="Check again: asks the server, and sends one real request (a login page) to see whether it reasons and whether the server accepts a JSON schema. Uses tokens; may load the model first."
+            aria-label="Check the capabilities again"
+          >
+            ⟳
+          </button>
+        )}
+      </div>
       <div className="caps edit">
         {CAPABILITIES.map((k) => {
           const v = capabilityOf(p.info, k);
@@ -409,29 +435,8 @@ function EditProfile({
           );
         })}
       </div>
-      <div className="caps-actions">
-        <button className="btn ghost small" onClick={() => void detect()} disabled={detecting || testing}>
-          {detecting ? "Asking the server…" : "Ask the server again"}
-        </button>
-        {testState?.running ? (
-          <button className="btn ghost small" onClick={() => testState.abort.abort()}>
-            Testing… (stop)
-          </button>
-        ) : (
-          <button
-            className="btn ghost small"
-            onClick={onTest}
-            disabled={detecting}
-            title="Sends one real request (a login page) to see whether it reasons and whether the server accepts a JSON schema. Uses tokens; may load the model first."
-          >
-            Test the model again
-          </button>
-        )}
-        <span className="muted small">? = unknown. Click a capability to set it yourself.</span>
-      </div>
-      {testState?.running && (
-        <p className="muted small">Testing the model with one real request (it may have to load first)… What it finds fills in the capabilities and settings.</p>
-      )}
+      <p className="muted small">? = unknown. Click a capability to set it yourself.</p>
+      {busy && <p className="muted small">Checking: asking the server and testing the model with one real request (it may have to load first)…</p>}
       {testState && !testState.running && (
         <p className={`provider-check ${"result" in testState ? "ok" : "bad"}`}>
           {"result" in testState
