@@ -225,7 +225,7 @@ textarea { resize: none; width: 100%; overflow: hidden; field-sizing: content; m
 
 /* Run ▾ (step by step) */
 .split-btn { position: relative; display: inline-flex; }
-.split-btn > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-btn > .btn:first-child:not(:only-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .split-btn > .btn.caret {
   border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 7px 9px;
   border-left: 1px solid rgba(255, 255, 255, 0.35);

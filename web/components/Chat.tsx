@@ -376,6 +376,7 @@ export function Chat(props: Props) {
                       : undefined
               }
               label={starting ? "Starting…" : "▶ Run"}
+              menu={!human}
               onRun={(stepByStep) => void start(stepByStep)}
             />
           )}
@@ -428,8 +429,23 @@ function pausedAt(events: UiEvent[]): PausedEvent | undefined {
   return undefined;
 }
 
-/** "▶ Run" with a ▾ menu: "Step by step" pauses after each step until Continue is pressed. */
-function RunButton({ disabled, title, label, onRun }: { disabled: boolean; title?: string; label: string; onRun(stepByStep: boolean): void }) {
+/**
+ * "▶ Run" with a ▾ menu: "Step by step" pauses after each step until Continue is pressed.
+ * Without `menu` (a person recording: they finish each step in the browser already), just "▶ Run".
+ */
+function RunButton({
+  disabled,
+  title,
+  label,
+  menu = true,
+  onRun,
+}: {
+  disabled: boolean;
+  title?: string;
+  label: string;
+  menu?: boolean;
+  onRun(stepByStep: boolean): void;
+}) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const caret = useRef<HTMLButtonElement>(null);
@@ -466,19 +482,21 @@ function RunButton({ disabled, title, label, onRun }: { disabled: boolean; title
       <button className="btn primary" onClick={() => onRun(false)} disabled={disabled} title={title}>
         {label}
       </button>
-      <button
-        ref={caret}
-        className="btn primary caret"
-        onClick={() => setOpen((o) => !o)}
-        disabled={disabled}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="More ways to run"
-        title={title ?? "More ways to run"}
-      >
-        ▾
-      </button>
-      {open && (
+      {menu && (
+        <button
+          ref={caret}
+          className="btn primary caret"
+          onClick={() => setOpen((o) => !o)}
+          disabled={disabled}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label="More ways to run"
+          title={title ?? "More ways to run"}
+        >
+          ▾
+        </button>
+      )}
+      {menu && open && (
         <div className="menu up" role="menu" aria-label="Run" onKeyDown={menuKeys}>
           <button
             role="menuitem"
