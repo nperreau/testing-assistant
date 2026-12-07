@@ -320,6 +320,16 @@ function PickModel({
 
 // ---------- editing a profile ----------
 
+/** A circular arrow drawn around the middle of its box, so it spins in place. */
+function RefreshIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89" />
+      <path d="M13.5 2.5v3.2h-3.2" />
+    </svg>
+  );
+}
+
 const NEXT: Record<CapabilityValue, CapabilityValue> = { unknown: "yes", yes: "no", no: "unknown" };
 
 function EditProfile({
@@ -402,17 +412,17 @@ function EditProfile({
       <div className="caps-head">
         <h4>Capabilities</h4>
         {busy ? (
-          <button className="icon spinning" onClick={stop} title="Checking: asking the server and testing the model. Click to stop." aria-label="Stop checking">
-            ⟳
+          <button className="icon refresh spinning" onClick={stop} title="Checking: asking the server and testing the model. Click to stop." aria-label="Stop checking">
+            <RefreshIcon />
           </button>
         ) : (
           <button
-            className="icon"
+            className="icon refresh"
             onClick={refresh}
             title="Check again: asks the server, and sends one real request (a login page) to see whether it reasons and whether the server accepts a JSON schema. Uses tokens; may load the model first."
             aria-label="Check the capabilities again"
           >
-            ⟳
+            <RefreshIcon />
           </button>
         )}
       </div>

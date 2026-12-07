@@ -515,5 +515,7 @@ details.thought pre {
 .pick-row:disabled { cursor: default; opacity: .7; }
 .caps-head { display: flex; align-items: center; gap: 6px; margin-top: 16px; }
 .caps-head h4 { margin: 0; }
-.icon.spinning { animation: spin 1s linear infinite; }
+.icon.refresh { display: inline-grid; place-items: center; padding: 0; }
+.icon.refresh svg { display: block; transform-box: fill-box; transform-origin: center; }
+.icon.spinning svg { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
