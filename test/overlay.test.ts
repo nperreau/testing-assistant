@@ -177,9 +177,9 @@ describe("capture overlay", () => {
           async (page) => {
             await pick(page, page.getByRole("button", { name: "Sign in" }));
             expect((await state(page)).choices![0]).toBe("Click");
-            await page.keyboard.press("Enter");
+            // Ctrl+Enter: OK, then the step is done (no turn to press "Step done" in).
+            await page.keyboard.press("Control+Enter");
           },
-          done,
         ],
         s3: [
           async (page, turn) => {
@@ -214,6 +214,7 @@ describe("capture overlay", () => {
     );
     expect(r.trace.status).toBe("complete");
     expect(r.trace.replay).toEqual({ passed: true });
+    expect(r.turns.filter((t) => t.stepId === "s2")).toHaveLength(3);
     const s2 = r.trace.steps[1]!.actions;
     expect(s2.map((a) => a.type)).toEqual(["fill", "fill", "click"]);
     expect(s2[0]).toMatchObject({ value: "{{EMAIL}}", target: { locator: { kind: "role", role: "textbox", name: "Email" } } });

@@ -3,8 +3,9 @@
  *
  * Installs the overlay once per page (an init script, so it comes back after every navigation)
  * and a binding the overlay calls back through: "what can be done with this element", "the page
- * changed, mark it again", and the person's answer. Between turns the overlay is out of the page,
- * so the explorer's actions, locator checks and screenshots never see it.
+ * changed, mark it again", and the person's answer (with Ctrl+Enter, "and then the step is done":
+ * the step's next turn answers "done" by itself once the action was recorded). Between turns the
+ * overlay is out of the page, so the explorer's actions, locator checks and screenshots never see it.
  */
 import { readFileSync } from "node:fs";
 import type { Page } from "playwright";
@@ -26,7 +27,7 @@ type Message =
   | { type: "choices"; ref: string }
   | { type: "refresh" }
   | { type: "remove"; index: number }
-  | { type: "answer"; decision: Decision };
+  | { type: "answer"; decision: Decision; thenDone?: boolean };
 
 interface Active {
   page: Page;
@@ -43,11 +44,18 @@ export interface OverlayChannelOptions {
 export class OverlayChannel implements CaptureChannel {
   private readonly installed = new WeakSet<Page>();
   private active?: Active;
+  /** The person asked for the step to be done after their last action: which step, and how much it had recorded then. */
+  private finishAfter?: { stepId: string; recorded: number };
 
   constructor(private readonly opts: OverlayChannelOptions = {}) {}
 
   async ask(turn: HumanTurn, tools: CaptureTools, signal?: AbortSignal): Promise<Decision> {
     const { page } = tools;
+    const finish = this.finishAfter;
+    this.finishAfter = undefined;
+    // The action went in (it's on the list, nothing went wrong): the step is done, no need to ask.
+    // Otherwise the person sees what happened and decides again.
+    if (finish && finish.stepId === turn.stepId && !turn.lastError && turn.done.length > finish.recorded) return { action: "done" };
     await this.install(page);
     // The window is likely behind the app the run was started from: it's where the person works now.
     await page.bringToFront().catch(() => {});
@@ -104,6 +112,7 @@ export class OverlayChannel implements CaptureChannel {
         return now;
       }
       case "answer":
+        this.finishAfter = msg.thenDone ? { stepId: a.turn.stepId, recorded: a.turn.done.length } : undefined;
         a.resolve(msg.decision);
         return true;
     }

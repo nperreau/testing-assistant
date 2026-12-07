@@ -76,6 +76,7 @@
       box-shadow: 0 6px 24px rgba(0,0,0,.35); padding: 8px 10px; }
     .popup .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .popup .title small { color: #8b949e; font-weight: normal; }
+    .popup .hint { color: #8b949e; font-size: 12px; }
     .popup label.choice { display: flex; gap: 6px; align-items: center; padding: 2px 0; cursor: pointer; }
     .chip { font-size: 12px; padding: 1px 6px; background: #21262d; }
     .vfocus { outline: 2px solid #9cdcfe; outline-offset: 1px; border-radius: 4px; }
@@ -295,6 +296,7 @@
         { class: "row" },
         h("button", { class: "primary", "data-act": "ok", "data-vf": "ok" }, "OK ⏎"),
         h("button", { "data-act": "cancel", "data-vf": "cancel" }, "Cancel"),
+        h("span", { class: "hint" }, "Ctrl+⏎: OK, then step done"),
       ),
     );
     popup.style.display = "block";
@@ -346,7 +348,7 @@
   /** Space on the part that looks focused. */
   const activate = () => {
     if (!vfocus) return;
-    if (vfocus === "ok") confirmPick();
+    if (vfocus === "ok") confirmPick(false);
     else if (vfocus === "cancel") cancel();
     else if (vfocus === "checked") toggleChecked();
     else if (vfocus.startsWith("choice:")) setChoice(Number(vfocus.slice(7)));
@@ -354,11 +356,16 @@
 
   /** Keys for the popup while the real focus stays in the page. True: the key was for the popup. */
   const popupKey = (e) => {
-    if (!picked || !picked.info || e.altKey || e.ctrlKey || e.metaKey) return false;
+    if (!picked || !picked.info || e.altKey) return false;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key !== "Enter") return false;
+      confirmPick(true);
+      return true;
+    }
     switch (e.key) {
       case "Enter":
         if (vfocus === "cancel") cancel();
-        else confirmPick();
+        else confirmPick(false);
         return true;
       case "Escape":
         cancel();
@@ -384,14 +391,15 @@
   };
 
   // ---------- answering ----------
-  const answer = (decision) => {
+  /** Sends the person's decision; `thenDone`: the step is done once it has been recorded. */
+  const answer = (decision, thenDone = false) => {
     sent = true;
     picked = null;
     vfocus = null;
     prompt = null;
     message = "";
     draw();
-    send({ type: "answer", decision });
+    send({ type: "answer", decision, ...(thenDone ? { thenDone: true } : {}) });
   };
 
   const readEdit = () => {
@@ -401,12 +409,12 @@
     picked.edits[e.getAttribute("data-field")] = e.type === "checkbox" ? e.checked : e.value;
   };
 
-  const confirmPick = () => {
+  const confirmPick = (thenDone) => {
     readEdit();
     // Only the chosen action's own field: text typed for another choice must not come along.
     const choice = picked.info.choices[picked.index];
     const field = choice.edit && FIELD[choice.edit];
-    answer(field && field in picked.edits ? { ...choice.decision, [field]: picked.edits[field] } : choice.decision);
+    answer(field && field in picked.edits ? { ...choice.decision, [field]: picked.edits[field] } : choice.decision, thenDone);
   };
 
   const cancel = () => {
@@ -473,7 +481,7 @@
     draw();
   };
 
-  const confirmPrompt = () => {
+  const confirmPrompt = (thenDone) => {
     const v = (root.querySelector('[data-act="prompt-input"]') || {}).value || "";
     const act = prompt.act;
     if (act === "fail" && !v.trim()) {
@@ -487,7 +495,8 @@
       url: { action: "assert", kind: "url", expected: v },
       fail: { action: "fail", reason: v },
     };
-    answer(decisions[act]);
+    // A step that can't be done isn't done either.
+    answer(decisions[act], thenDone && act !== "fail");
   };
 
   /** A click on a part of the overlay (`el`, inside the shadow root). */
@@ -523,9 +532,9 @@
     if (act === "remove") removeAction(Number(attr("data-index")));
     else if (act === "done") answer({ action: "done" });
     else if (act === "goto" || act === "press" || act === "url" || act === "fail") startPrompt(act);
-    else if (act === "prompt-ok") confirmPrompt();
+    else if (act === "prompt-ok") confirmPrompt(e.ctrlKey || e.metaKey);
     else if (act === "prompt-cancel" || act === "cancel") cancel();
-    else if (act === "ok") confirmPick();
+    else if (act === "ok") confirmPick(e.ctrlKey || e.metaKey);
     else if (act === "move") {
       barAtBottom = !barAtBottom;
       drawBar();
@@ -543,8 +552,10 @@
       cancel();
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (prompt) confirmPrompt();
-      else if (picked && picked.info) confirmPick();
+      // Ctrl+Enter: OK, then the step is done.
+      const thenDone = e.ctrlKey || e.metaKey;
+      if (prompt) confirmPrompt(thenDone);
+      else if (picked && picked.info) confirmPick(thenDone);
     } else if (e.key === "Tab") {
       // The browser would move the focus on, into the page.
       e.preventDefault();
