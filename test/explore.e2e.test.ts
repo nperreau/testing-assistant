@@ -513,6 +513,40 @@ describe("aria-ref selector (not in Playwright's typed API)", () => {
     }
   });
 
+  test("after a dialog closes, its page is usable even if aria-hidden / inert lingers a moment or for good", async () => {
+    const { browser } = await launchBrowser({ channel });
+    try {
+      const page = await browser.newPage();
+      const redactor = new Redactor();
+      const target = async (selector: string) => {
+        const snap = await takeSnapshot(page, redactor);
+        const node = [...snap.byRef.values()].find((n) => n.role === "button");
+        expect(node).toBeDefined();
+        const handle = (await page.locator(selector).elementHandle())!;
+        return synthesizeTarget(page, node!.ref!, node!, handle, redactor, { testIdAttribute: "data-testid" });
+      };
+
+      // The page is given back once the closing animation ends.
+      await page.setContent(`<main inert aria-hidden="true"><button>Save</button></main>`);
+      await page.evaluate(() => setTimeout(() => document.querySelector("main")!.removeAttribute("inert"), 300));
+      await page.evaluate(() => setTimeout(() => document.querySelector("main")!.removeAttribute("aria-hidden"), 400));
+      const later = await target("main button");
+      expect(later.locator).toMatchObject({ kind: "role", role: "button", name: "Save" });
+
+      // aria-hidden left behind for good, no dialog: still clickable, found another way.
+      await page.setContent(`<main aria-hidden="true"><button id="save">Save</button></main>`);
+      const stale = await target("main button");
+      expect(stale.locator.kind).not.toBe("role");
+      await toPlaywright(page, stale.locator).click({ timeout: 2000 });
+
+      // inert for good, no dialog: refused, without blaming a dialog.
+      await page.setContent(`<main inert><button>Save</button></main>`);
+      await expect(target("main button")).rejects.toThrow(/is inert: the page doesn't let/);
+    } finally {
+      await browser.close();
+    }
+  }, 20_000);
+
   test("a clickable tile whose text is in a child element gets a locator (Opcenter launch pad)", async () => {
     const { browser } = await launchBrowser({ channel });
     try {

@@ -139,6 +139,64 @@ async function retarget(picked: ElementHandle<Element>, role: string): Promise<E
   return child ?? undefined;
 }
 
+interface ShutState {
+  /** Under `inert`: clicks and typing don't reach it. */
+  inert: boolean;
+  /** Under `aria-hidden="true"`: role locators can't see it, but it can be acted on. */
+  hidden: boolean;
+  /** A visible dialog that doesn't contain it is open. */
+  dialogOpen: boolean;
+}
+
+/** How long a page may take to give the page back after a dialog closes (its closing animation). */
+const UNSHUT_WAIT_MS = 2000;
+
+async function shutState(el: ElementHandle<Element>): Promise<ShutState> {
+  return el
+    .evaluate((e) => {
+      const inert = e.closest("[inert]") !== null;
+      const hidden = e.closest('[aria-hidden="true"]') !== null;
+      let dialogOpen = false;
+      if (inert || hidden) {
+        for (const d of Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]'))) {
+          if (d.contains(e) || d.closest('[inert], [aria-hidden="true"]')) continue;
+          const r = d.getBoundingClientRect();
+          if (d.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && r.width * r.height > 0) {
+            dialogOpen = true;
+            break;
+          }
+        }
+      }
+      return { inert, hidden, dialogOpen };
+    })
+    .catch(() => ({ inert: false, hidden: false, dialogOpen: false }));
+}
+
+/**
+ * An element behind an open modal can't be acted on, and role locators can't even see it: say so
+ * instead of failing later with a vaguer error. But a page often gives itself back only once the
+ * dialog's closing animation ends, and some leave `aria-hidden` on a visible part for good: so
+ * wait a little for it to clear, refuse only while a dialog is really open or the element is
+ * inert, and otherwise go on (aria-hidden alone doesn't stop a click; other locators find it).
+ */
+async function checkNotShut(picked: ElementHandle<Element>, node: SnapNode, ref: string): Promise<void> {
+  let s = await shutState(picked);
+  const until = Date.now() + UNSHUT_WAIT_MS;
+  while ((s.inert || s.hidden) && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 100));
+    s = await shutState(picked);
+  }
+  if (s.dialogOpen) {
+    throw new LocatorError(
+      `${describe(node)} [ref=${ref}] is inert or hidden from assistive technology ` +
+        `(probably behind an open dialog); deal with the dialog first`,
+    );
+  }
+  if (s.inert) {
+    throw new LocatorError(`${describe(node)} [ref=${ref}] is inert: the page doesn't let clicks or typing reach it right now`);
+  }
+}
+
 /**
  * Builds a verified target for the element behind `ref`.
  * `node` is that element in the snapshot the model saw (for ancestors and fingerprint).
@@ -151,17 +209,7 @@ export async function synthesizeTarget(
   redactor: Redactor,
   opts: SynthesisOptions,
 ): Promise<Target> {
-  // An inert / aria-hidden element (typically the page behind a modal) can't be acted on, and role
-  // locators can't even see it: say so instead of failing later with a vaguer error.
-  if (!opts.forAssertion) {
-    const shut = await picked.evaluate((el) => el.closest('[inert], [aria-hidden="true"]') !== null).catch(() => false);
-    if (shut) {
-      throw new LocatorError(
-        `${describe(node)} [ref=${ref}] is inert or hidden from assistive technology ` +
-          `(probably behind an open dialog); deal with the dialog first`,
-      );
-    }
-  }
+  if (!opts.forAssertion) await checkNotShut(picked, node, ref);
   const { role, name } = await roleAndName(page, ref);
   const child = await retarget(picked, role ?? node.role);
   try {
