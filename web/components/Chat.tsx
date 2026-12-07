@@ -11,7 +11,7 @@ import {
   type Trace,
   type UiEvent,
 } from "../api.ts";
-import { describeAction, locatorCode, timeAgo } from "../describe.ts";
+import { describeAction, locatorCode, narrateAction, timeAgo } from "../describe.ts";
 import { Modal } from "./Modal.tsx";
 import { ConnectDialog } from "./Connect.tsx";
 import { CHOICE_KEY, fromKey, keyOf, modelGroups, savedChoice } from "../models.ts";
@@ -30,6 +30,31 @@ interface ShotView {
   highlight?: Highlight;
   /** The page after the action, when `url` is the shot from just before it. */
   afterUrl?: string;
+  /** What the assistant did, e.g. `Clicks the "Save" button`. */
+  caption: string;
+  /** More about it: the step's failure. */
+  detail?: string;
+  /** "Step 2". */
+  step?: string;
+}
+
+/** The run's screenshots in order, keyed by the index of the event that has them. */
+function collectShots(events: UiEvent[], shotUrl: (file?: string) => string | undefined): Map<number, ShotView> {
+  const out = new Map<number, ShotView>();
+  events.forEach((e, i) => {
+    if (e.type === "action") {
+      const url = shotUrl(e.screenshot);
+      const hl = e.highlight;
+      const hlUrl = shotUrl(hl?.screenshot);
+      const base = { caption: narrateAction(e.trace), step: `Step ${e.stepId.slice(1)}` };
+      if (hl && hlUrl) out.set(i, { ...base, url: hlUrl, highlight: hl, afterUrl: hl.moment === "before" ? url : undefined });
+      else if (url) out.set(i, { ...base, url });
+    } else if (e.type === "step-finished" && e.status !== "passed") {
+      const url = shotUrl(e.screenshot);
+      if (url) out.set(i, { url, caption: `Step ${e.stepId.slice(1)} failed`, detail: e.failure });
+    }
+  });
+  return out;
 }
 
 interface Props {
@@ -82,7 +107,8 @@ export function Chat(props: Props) {
     localStorage.setItem(REASONING_KEY, r);
   };
   const [starting, setStarting] = useState(false);
-  const [image, setImage] = useState<ShotView | null>(null);
+  /** The event whose screenshot is open. */
+  const [imageAt, setImageAt] = useState<number | null>(null);
   const [prompt, setPrompt] = useState<{ n: number; entry?: DecisionLogEntry; error?: string } | null>(null);
   const [connecting, setConnecting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -109,6 +135,7 @@ export function Chat(props: Props) {
     setEvents([]);
     setThinking(null);
     setActivity(null);
+    setImageAt(null);
     if (!runId) return;
     setLive(true);
     stick.current = true;
@@ -206,6 +233,10 @@ export function Chat(props: Props) {
 
   const meta = runs.find((r) => r.runId === runId);
   const tokens = useMemo(() => tokenStatus(events), [events]);
+  const shots = useMemo(
+    () => collectShots(events, (file) => (file && runId ? api.shotUrl(testId, runId, file) : undefined)),
+    [events, testId, runId],
+  );
 
   return (
     <section className="chat" aria-label="Assistant">
@@ -266,7 +297,8 @@ export function Chat(props: Props) {
           live={live}
           testId={testId}
           runId={runId}
-          onImage={setImage}
+          shots={shots}
+          onImage={setImageAt}
           onPrompt={openPrompt}
         />
       </div>
@@ -376,19 +408,8 @@ export function Chat(props: Props) {
           }}
         />
       )}
-      {image && (
-        <Modal title="Screenshot" onClose={() => setImage(null)} wide>
-          {image.afterUrl ? (
-            <>
-              <p className="shot-caption muted small">Before the action: the box is the element it used.</p>
-              <Shot className="shot-full" url={image.url} highlight={image.highlight} alt="The page just before this action" />
-              <p className="shot-caption muted small">After the action:</p>
-              <img className="shot-full" src={image.afterUrl} alt="The page after this action" />
-            </>
-          ) : (
-            <Shot className="shot-full" url={image.url} highlight={image.highlight} alt="The page after this action" />
-          )}
-        </Modal>
+      {imageAt !== null && shots.has(imageAt) && (
+        <ShotViewer shots={shots} at={imageAt} onGo={setImageAt} onClose={() => setImageAt(null)} />
       )}
       {prompt && (
         <Modal title={`What the model saw (decision ${prompt.n + 1})`} onClose={() => setPrompt(null)} wide>
@@ -533,11 +554,14 @@ interface MessagesProps {
   live: boolean;
   testId: string;
   runId: string | null;
-  onImage(shot: ShotView): void;
+  /** The run's screenshots, by event index. */
+  shots: Map<number, ShotView>;
+  /** Open the screenshot of the event at this index. */
+  onImage(eventIndex: number): void;
   onPrompt(n: number): void;
 }
 
-function Messages({ events, thinking, activity, reasoning, allPassed, live, testId, runId, onImage, onPrompt }: MessagesProps) {
+function Messages({ events, thinking, activity, reasoning, allPassed, live, testId, runId, shots, onImage, onPrompt }: MessagesProps) {
   const out: React.ReactNode[] = [];
   // Model calls by decision index; each is shown once, with the action, retry or step result it led to.
   const decided = new Map<number, DecidedEvent>();
@@ -557,7 +581,6 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
   };
   const steps = new Map<string, string>();
   const actions: ActionEvent[] = [];
-  const shot = (file?: string) => (file && runId ? api.shotUrl(testId, runId, file) : undefined);
   const last = events.at(-1);
 
   events.forEach((e, i) => {
@@ -624,14 +647,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
       }
       case "action": {
         actions.push(e);
-        const url = shot(e.screenshot);
-        const hl = e.highlight;
-        const hlUrl = shot(hl?.screenshot);
-        const view: ShotView | undefined = hl && hlUrl
-          ? { url: hlUrl, highlight: hl, afterUrl: hl.moment === "before" ? url : undefined }
-          : url
-            ? { url }
-            : undefined;
+        const view = shots.get(i);
         const a = e.trace;
         const target = "target" in a ? a.target : undefined;
         out.push(
@@ -666,7 +682,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
               </div>
             </div>
             {view && (
-              <button className={`thumb${view.highlight ? " fit" : ""}`} onClick={() => onImage(view)} title="Show screenshot">
+              <button className={`thumb${view.highlight ? " fit" : ""}`} onClick={() => onImage(i)} title="Show screenshot">
                 <Shot url={view.url} highlight={view.highlight} alt="" lazy />
               </button>
             )}
@@ -695,7 +711,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
         );
         break;
       case "step-finished": {
-        const url = shot(e.screenshot);
+        const url = shots.get(i)?.url;
         const rest = [...decided.values()].filter((d) => d.stepId === e.stepId && !shown.has(d.decision));
         const restInfo = rest.map((d) => <span key={d.decision}>{callInfo(d.decision)}</span>);
         out.push(
@@ -711,7 +727,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
                 {restInfo.length > 0 && <div className="meta-row">{restInfo}</div>}
               </div>
               {url && (
-                <button className="thumb" onClick={() => onImage({ url })} title="Show screenshot">
+                <button className="thumb" onClick={() => onImage(i)} title="Show screenshot">
                   <img src={url} alt="" loading="lazy" />
                 </button>
               )}
@@ -783,6 +799,73 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
     if (label) out.push(<StatusLine key="status" label={label} />);
   }
   return <>{out}</>;
+}
+
+/** A screenshot full size, with what the assistant did and arrows to the run's other screenshots. */
+function ShotViewer({ shots, at, onGo, onClose }: { shots: Map<number, ShotView>; at: number; onGo(eventIndex: number): void; onClose(): void }) {
+  const order = [...shots.keys()];
+  const pos = order.indexOf(at);
+  const view = shots.get(at)!;
+  const prev = pos > 0 ? order[pos - 1] : undefined;
+  const next = pos < order.length - 1 ? order[pos + 1] : undefined;
+  const top = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if ((e.target as HTMLElement | null)?.closest?.("input, select, textarea")) return;
+      e.preventDefault();
+      const to = e.key === "ArrowLeft" ? prev : next;
+      if (to !== undefined) onGo(to);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [prev, next, onGo]);
+  // Each screenshot starts at its top.
+  useLayoutEffect(() => {
+    top.current?.closest(".modal-body")?.scrollTo({ top: 0 });
+  }, [at]);
+
+  return (
+    <Modal title={`Screenshot ${pos + 1} of ${order.length}`} onClose={onClose} wide>
+      <div className="shot-nav" ref={top}>
+        <button
+          className="shot-arrow"
+          onClick={() => prev !== undefined && onGo(prev)}
+          disabled={prev === undefined}
+          aria-label="Previous screenshot"
+          title="Previous screenshot (←)"
+        >
+          ‹
+        </button>
+        <div className="shot-what">
+          {view.step && <span className="muted small">{view.step}</span>}
+          <b>{view.caption}</b>
+          {view.detail && <span className="muted small">{view.detail}</span>}
+        </div>
+        <button
+          className="shot-arrow"
+          onClick={() => next !== undefined && onGo(next)}
+          disabled={next === undefined}
+          aria-label="Next screenshot"
+          title="Next screenshot (→)"
+        >
+          ›
+        </button>
+      </div>
+      {view.afterUrl ? (
+        <>
+          <p className="shot-caption muted small">Before the action: the box is the element it used.</p>
+          <Shot className="shot-full" url={view.url} highlight={view.highlight} alt="The page just before this action" />
+          <p className="shot-caption muted small">After the action:</p>
+          <img className="shot-full" src={view.afterUrl} alt="The page after this action" />
+        </>
+      ) : (
+        <Shot className="shot-full" url={view.url} highlight={view.highlight} alt={view.caption} />
+      )}
+    </Modal>
+  );
 }
 
 /**

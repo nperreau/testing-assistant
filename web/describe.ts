@@ -83,6 +83,25 @@ export function describeAction(a: TraceAction): string {
   }
 }
 
+const THIRD_PERSON: Record<string, string> = {
+  Open: "Opens",
+  Click: "Clicks",
+  Type: "Types",
+  Choose: "Chooses",
+  Tick: "Ticks",
+  Untick: "Unticks",
+  Press: "Presses",
+  Check: "Checks",
+};
+
+/** What the assistant did, for a screenshot's caption, e.g. `Clicks the "Save" button`. */
+export function narrateAction(a: TraceAction): string {
+  const text = describeAction(a);
+  const verb = text.split(" ", 1)[0]!;
+  const said = THIRD_PERSON[verb];
+  return said ? said + text.slice(verb.length) : text;
+}
+
 /** Playwright code for the locator (what the compiled test will use). */
 export function locatorCode(loc: Locator): string {
   const q = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
