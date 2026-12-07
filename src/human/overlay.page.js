@@ -45,6 +45,10 @@
     .bar.bottom { top: auto; bottom: 8px; }
     .bar .step b { color: #9cdcfe; }
     .bar .last { color: #b5bcc4; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .done { list-style: none; margin: 4px 0 0; padding: 0; max-height: 8.6em; overflow-y: auto; color: #b5bcc4; font-size: 12px; }
+    .bar .done li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .done li:last-child { color: #f0f3f6; }
+    .bar .done .n { display: inline-block; min-width: 22px; color: #8b949e; }
     .bar .warn { color: #ffcc66; }
     .bar .error { color: #ff8a80; margin-top: 4px; }
     .bar .note { color: #ffcc66; margin-top: 4px; }
@@ -174,12 +178,29 @@
     if (!turn) return;
     fill(bar, 
       h("div", { class: "step" }, h("b", {}, `Step ${turn.stepNumber} of ${turn.stepCount}`), " ", turn.stepText),
-      turn.lastRecorded
-        ? h("div", { class: "last" }, `Recorded: ${turn.lastRecorded.summary}`, turn.lastRecorded.fragile ? h("span", { class: "warn" }, "  ⚠ fragile locator: pick a more specific element if you can") : null)
-        : null,
+      turn.done.length
+        ? h(
+            "ol",
+            { class: "done", "aria-label": "Recorded in this step" },
+            turn.done.map((d, i) =>
+              h(
+                "li",
+                { title: d },
+                h("span", { class: "n" }, `${i + 1}.`),
+                d,
+                i === turn.done.length - 1 && turn.lastRecorded && turn.lastRecorded.fragile
+                  ? h("span", { class: "warn" }, "  ⚠ fragile locator: pick a more specific element if you can")
+                  : null,
+              ),
+            ),
+          )
+        : h("div", { class: "last" }, "Nothing recorded in this step yet"),
       turn.lastError ? h("div", { class: "error" }, turn.lastError) : null,
       message ? h("div", { class: "note" }, message) : null,
     );
+    // A long step scrolls its list: keep the latest action in sight.
+    const list = bar.querySelector(".done");
+    if (list) list.scrollTop = list.scrollHeight;
     if (sent) {
       fill(bar, h("div", { class: "hint" }, "Recording…"));
       return;

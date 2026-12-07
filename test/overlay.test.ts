@@ -182,6 +182,7 @@ describe("capture overlay", () => {
         s3: [
           async (page, turn) => {
             expect(turn.lastRecorded).toBeUndefined();
+            expect((await state(page)).text).toContain("Nothing recorded in this step yet");
             // Text typed for "Check the text", then a switch to "Check it is visible": the text stays behind.
             await pick(page, page.getByRole("heading", { name: "Welcome" }));
             await retype(page, "Wel");
@@ -195,7 +196,10 @@ describe("capture overlay", () => {
           },
           async (page, turn) => {
             expect(turn.lastRecorded).toMatchObject({ summary: expect.stringContaining("getByRole('heading'"), fragile: false });
-            expect((await state(page)).text).toContain("Recorded:");
+            // The bar lists every action recorded in this step so far.
+            expect(turn.done).toHaveLength(2);
+            const text = (await state(page)).text;
+            for (const line of turn.done) expect(text).toContain(line);
             await done(page, turn);
           },
         ],
