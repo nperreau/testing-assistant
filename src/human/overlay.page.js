@@ -6,6 +6,12 @@
 // action first. Everything else the page would get from the person (clicks, keys) is held back
 // while the turn lasts. Outside a turn it is not in the page at all.
 //
+// The page must not notice the overlay either: a dropdown list that closes when focus leaves it
+// or on a click elsewhere (Kendo, most widget kits) would close as soon as the person picks one
+// of its options. So the overlay's own events are stopped before any page listener hears them,
+// and the popup doesn't take the page's focus unless the person has to type: its OK button only
+// looks focused, and the keys (caught anyway during a turn) are sent to it.
+//
 // It lives in a closed shadow root on an aria-hidden host, so the page's CSS, the accessibility
 // snapshot and locators don't see it; and it is taken out of the document between turns.
 //
@@ -29,6 +35,7 @@
   let lastRefresh = 0;
   let pointer = null; // last pointer position { x, y }
   let barAtBottom = true; // the top of a page usually holds what gets picked (headings, navigation)
+  let vfocus = null; // the popup part that looks focused ("ok", "cancel", "choice:1", "checked"), the real focus staying in the page
 
   // ---------- DOM ----------
   const host = document.createElement("explorer-capture");
@@ -65,6 +72,7 @@
     .popup .title small { color: #8b949e; font-weight: normal; }
     .popup label.choice { display: flex; gap: 6px; align-items: center; padding: 2px 0; cursor: pointer; }
     .chip { font-size: 12px; padding: 1px 6px; background: #21262d; }
+    .vfocus { outline: 2px solid #9cdcfe; outline-offset: 1px; border-radius: 4px; }
   </style>
   <div class="box"></div><div class="tag"></div><div class="popup"></div><div class="bar"></div>`;
   const $ = (sel) => root.querySelector(sel);
@@ -84,11 +92,6 @@
     for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) e.append(c);
     return e;
   };
-
-  // Keys and input typed into the overlay stay in it: the page never hears them.
-  for (const type of ["keydown", "keyup", "keypress", "input", "beforeinput", "focusin", "focusout", "paste"]) {
-    root.addEventListener(type, (e) => e.stopPropagation());
-  }
 
   // ---------- marks ----------
   const tagOf = (e) => {
@@ -248,7 +251,7 @@
     if (choice.edit === "option") {
       editor = h("select", { "data-act": "edit", "data-field": field }, choice.options.map((o) => h("option", { value: o, selected: o === value }, o)));
     } else if (choice.edit === "checked") {
-      editor = h("label", { class: "choice" }, h("input", { type: "checkbox", "data-act": "edit", "data-field": field, checked: !!value }), "checked");
+      editor = h("label", { class: "choice", "data-vf": "checked" }, h("input", { type: "checkbox", "data-act": "edit", "data-field": field, checked: !!value }), "checked");
     } else if (field) {
       editor = h("input", { type: "text", value: value ?? "", "data-act": "edit", "data-field": field });
     }
@@ -265,17 +268,101 @@
         "div",
         { style: "margin-top:4px" },
         info.choices.map((c, i) =>
-          h("label", { class: "choice" }, h("input", { type: "radio", name: "choice", "data-choice": String(i), checked: i === picked.index }), c.label),
+          h(
+            "label",
+            { class: "choice", "data-vf": `choice:${i}` },
+            h("input", { type: "radio", name: "choice", "data-choice": String(i), checked: i === picked.index }),
+            c.label,
+          ),
         ),
       ),
       editor ? h("div", { class: "row" }, editor) : null,
       vars,
-      h("div", { class: "row" }, h("button", { class: "primary", "data-act": "ok" }, "OK ⏎"), h("button", { "data-act": "cancel" }, "Cancel")),
+      h(
+        "div",
+        { class: "row" },
+        h("button", { class: "primary", "data-act": "ok", "data-vf": "ok" }, "OK ⏎"),
+        h("button", { "data-act": "cancel", "data-vf": "cancel" }, "Cancel"),
+      ),
     );
     popup.style.display = "block";
     drawBox();
-    const focus = popup.querySelector('[data-act="edit"]') || popup.querySelector('[data-act="ok"]');
-    if (focus) focus.focus();
+    // Typing needs the real focus (and takes it from the page). Anything else only looks focused.
+    const edit = popup.querySelector('[data-act="edit"]');
+    if (edit && needsTyping(edit)) {
+      vfocus = null;
+      edit.focus();
+    } else {
+      if (!vfocus || !popup.querySelector(`[data-vf="${vfocus}"]`)) vfocus = "ok";
+      // A field focused for the choice shown before: let go of it.
+      if (root.activeElement) root.activeElement.blur();
+    }
+    markFocus();
+  };
+
+  /** A text box or a list: the person types into it, so it gets the real focus. */
+  const needsTyping = (el) => el.tagName === "SELECT" || (el.tagName === "INPUT" && el.type === "text");
+
+  const markFocus = () => {
+    for (const e of popup.querySelectorAll("[data-vf]")) e.classList.toggle("vfocus", e.getAttribute("data-vf") === vfocus);
+  };
+
+  /** Moves the look-alike focus along the popup's parts: choices, check box, OK, Cancel. */
+  const moveFocus = (step) => {
+    const parts = Array.from(popup.querySelectorAll("[data-vf]")).map((e) => e.getAttribute("data-vf"));
+    if (!parts.length) return;
+    const i = parts.indexOf(vfocus);
+    vfocus = parts[(i + step + parts.length) % parts.length];
+    markFocus();
+  };
+
+  const setChoice = (i) => {
+    if (!picked || !picked.info || i < 0 || i >= picked.info.choices.length) return;
+    readEdit();
+    picked.index = i;
+    if (vfocus && vfocus.startsWith("choice:")) vfocus = `choice:${i}`;
+    drawPopup();
+  };
+
+  const toggleChecked = () => {
+    const box = popup.querySelector('[data-act="edit"][type="checkbox"]');
+    if (!box) return;
+    box.checked = !box.checked;
+    readEdit();
+  };
+
+  /** Space on the part that looks focused. */
+  const activate = () => {
+    if (!vfocus) return;
+    if (vfocus === "ok") confirmPick();
+    else if (vfocus === "cancel") cancel();
+    else if (vfocus === "checked") toggleChecked();
+    else if (vfocus.startsWith("choice:")) setChoice(Number(vfocus.slice(7)));
+  };
+
+  /** Keys for the popup while the real focus stays in the page. True: the key was for the popup. */
+  const popupKey = (e) => {
+    if (!picked || !picked.info || e.altKey || e.ctrlKey || e.metaKey) return false;
+    switch (e.key) {
+      case "Enter":
+        if (vfocus === "cancel") cancel();
+        else confirmPick();
+        return true;
+      case "Escape":
+        cancel();
+        return true;
+      case "ArrowDown":
+      case "ArrowUp":
+        setChoice(picked.index + (e.key === "ArrowDown" ? 1 : -1));
+        return true;
+      case "Tab":
+        moveFocus(e.shiftKey ? -1 : 1);
+        return true;
+      case " ":
+        activate();
+        return true;
+    }
+    return false;
   };
 
   const draw = () => {
@@ -288,6 +375,7 @@
   const answer = (decision) => {
     sent = true;
     picked = null;
+    vfocus = null;
     prompt = null;
     message = "";
     draw();
@@ -315,6 +403,7 @@
       picked = null;
       stack = [];
     }
+    vfocus = null;
     message = "";
     draw();
   };
@@ -322,6 +411,7 @@
   /** Freezes `t` and asks what can be done with it. */
   const pick = async (t) => {
     picked = { target: t, info: null, index: 0, edits: {} };
+    vfocus = null;
     message = "";
     draw();
     const info = await send({ type: "choices", ref: t.ref });
@@ -367,15 +457,34 @@
     answer(decisions[act]);
   };
 
-  root.addEventListener("click", (e) => {
-    if (!turn || sent) return;
-    const el = e.target.closest ? e.target : null;
-    const act = el && el.closest("[data-act]") && el.closest("[data-act]").getAttribute("data-act");
-    const v = el && el.closest("[data-var]") && el.closest("[data-var]").getAttribute("data-var");
+  /** A click on a part of the overlay (`el`, inside the shadow root). */
+  const overlayClick = (e, el) => {
+    if (!turn || sent || !el || !el.closest) return;
+    const attr = (name) => {
+      const a = el.closest(`[${name}]`);
+      return a ? a.getAttribute(name) : null;
+    };
+    const act = attr("data-act");
+    const v = attr("data-var");
+    const vf = attr("data-vf");
     if (v) {
       const input = popup.querySelector('[data-act="edit"]');
       if (input) input.value = `{{${v}}}`;
       readEdit();
+      return;
+    }
+    // Choices and the check box are done here, not by the browser: their labels never take the focus.
+    if (vf && vf.startsWith("choice:")) {
+      e.preventDefault();
+      vfocus = vf;
+      setChoice(Number(vf.slice(7)));
+      return;
+    }
+    if (vf === "checked") {
+      e.preventDefault();
+      vfocus = vf;
+      toggleChecked();
+      markFocus();
       return;
     }
     if (act === "done") answer({ action: "done" });
@@ -387,16 +496,10 @@
       barAtBottom = !barAtBottom;
       drawBar();
     }
-  });
-  root.addEventListener("change", (e) => {
-    const i = e.target.getAttribute && e.target.getAttribute("data-choice");
-    if (i !== null && i !== undefined && picked) {
-      readEdit();
-      picked.index = Number(i);
-      drawPopup();
-    } else readEdit();
-  });
-  root.addEventListener("keydown", (e) => {
+  };
+
+  /** A key typed into a part of the overlay that has the real focus (a text box, a list, the bar's prompt). */
+  const overlayKey = (e) => {
     if (!turn || sent) return;
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
@@ -408,8 +511,11 @@
       e.preventDefault();
       if (prompt) confirmPrompt();
       else if (picked && picked.info) confirmPick();
+    } else if (e.key === "Tab") {
+      // The browser would move the focus on, into the page.
+      e.preventDefault();
     }
-  });
+  };
 
   // ---------- the page, while it's the person's turn ----------
   const point = (x, y) => {
@@ -458,6 +564,7 @@
   };
 
   const onKey = (e) => {
+    if (sent || popupKey(e)) return;
     if (e.key === "Escape") return cancel();
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     const t = current();
@@ -491,6 +598,36 @@
     );
   }
   window.addEventListener("mousemove", (e) => onMove(e), { capture: true, passive: true });
+
+  // The overlay's own events: handled here and stopped, so no page listener hears them (registered
+  // before the page's scripts, these run first). A widget that closes on a click elsewhere, or when
+  // the pointer leaves it, never learns the person used the overlay. The browser's own handling
+  // (typing, a list opening) still happens: it isn't a listener.
+  const OWN = [...HELD, "change", "focusin", "focusout", "focus", "blur", "mousemove", "pointermove", "wheel",
+    "mouseover", "mouseout", "mouseenter", "mouseleave", "pointerover", "pointerout", "pointerenter", "pointerleave"];
+  /** The part of the overlay an event is on: where the pointer is, or what has the focus. */
+  const partOf = (e) =>
+    "clientX" in e && !(e.type === "click" && e.detail === 0) ? root.elementFromPoint(e.clientX, e.clientY) : root.activeElement;
+  for (const type of OWN) {
+    window.addEventListener(
+      type,
+      (e) => {
+        // From the page into the overlay (mouseout, pointerleave…): the page mustn't see that either.
+        const entering = e.relatedTarget === host;
+        if (!inOverlay(e) && !entering) return;
+        e.stopImmediatePropagation();
+        if (entering) return;
+        const part = partOf(e);
+        if (type === "mousedown") {
+          // Only typing takes the focus: a click anywhere else in the overlay leaves it in the page.
+          if (!part || !needsTyping(part)) e.preventDefault();
+        } else if (type === "click") overlayClick(e, part);
+        else if (type === "keydown") overlayKey(e);
+        else if (type === "change") readEdit();
+      },
+      true,
+    );
+  }
   window.addEventListener("scroll", () => turn && drawBox(), { capture: true, passive: true });
   window.addEventListener("resize", () => turn && drawBox(), { passive: true });
 
@@ -501,6 +638,7 @@
       sent = false;
       picked = null;
       prompt = null;
+      vfocus = null;
       message = "";
       stack = [];
       dirty = false;
@@ -516,7 +654,7 @@
     },
     hide() {
       turn = null;
-      hover = picked = prompt = null;
+      hover = picked = prompt = vfocus = null;
       observer.disconnect();
       host.remove();
     },
@@ -538,8 +676,10 @@
         choice: picked && picked.info ? picked.index : null,
         message,
         prompt: prompt ? prompt.act : null,
-        /** What has the keyboard: the data-act of the focused part of the overlay. */
+        /** What has the real focus: the data-act of the focused part of the overlay (null: the page has it). */
         focus: root.activeElement ? root.activeElement.getAttribute("data-act") : null,
+        /** The part that only looks focused ("ok", "choice:1"…), the real focus staying in the page. */
+        vfocus,
         text: bar.textContent,
       };
     },

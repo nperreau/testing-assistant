@@ -146,6 +146,8 @@ interface ShutState {
   hidden: boolean;
   /** A visible dialog that doesn't contain it is open. */
   dialogOpen: boolean;
+  /** It is drawn on the page (not display:none / visibility:hidden, has a size). */
+  visible: boolean;
 }
 
 /** How long a page may take to give the page back after a dialog closes (its closing animation). */
@@ -167,9 +169,11 @@ async function shutState(el: ElementHandle<Element>): Promise<ShutState> {
           }
         }
       }
-      return { inert, hidden, dialogOpen };
+      const r = e.getBoundingClientRect();
+      const visible = e.checkVisibility({ visibilityProperty: true }) && r.width * r.height > 0;
+      return { inert, hidden, dialogOpen, visible };
     })
-    .catch(() => ({ inert: false, hidden: false, dialogOpen: false }));
+    .catch(() => ({ inert: false, hidden: false, dialogOpen: false, visible: true }));
 }
 
 /**
@@ -178,6 +182,7 @@ async function shutState(el: ElementHandle<Element>): Promise<ShutState> {
  * dialog's closing animation ends, and some leave `aria-hidden` on a visible part for good: so
  * wait a little for it to clear, refuse only while a dialog is really open or the element is
  * inert, and otherwise go on (aria-hidden alone doesn't stop a click; other locators find it).
+ * Hidden and no longer drawn means what held it closed (a dropdown list): say that instead.
  */
 async function checkNotShut(picked: ElementHandle<Element>, node: SnapNode, ref: string): Promise<void> {
   let s = await shutState(picked);
@@ -185,6 +190,13 @@ async function checkNotShut(picked: ElementHandle<Element>, node: SnapNode, ref:
   while ((s.inert || s.hidden) && Date.now() < until) {
     await new Promise((r) => setTimeout(r, 100));
     s = await shutState(picked);
+  }
+  // Hidden away rather than behind something: what it was in (a dropdown list, a menu) has closed.
+  if ((s.inert || s.hidden) && !s.visible) {
+    throw new LocatorError(
+      `${describe(node)} [ref=${ref}] is no longer shown: the list or menu it was in has closed. ` +
+        `Open it again, then pick it`,
+    );
   }
   if (s.dialogOpen) {
     throw new LocatorError(

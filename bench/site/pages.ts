@@ -112,6 +112,70 @@ function preferencesPage() {
   );
 }
 
+// ---------- settings dialog: a modal with a Kendo-like dropdown ----------
+// Its list is outside the dialog, at the end of the page (as widget kits draw popups), and closes
+// like Kendo's: when the focus leaves the dropdown, and on a mousedown anywhere else.
+
+const SETTINGS_DIALOG_SCRIPT = `
+const db = document.getElementById("db");
+const value = document.getElementById("db-value");
+const popup = document.getElementById("db-popup");
+const open = () => {
+  popup.hidden = false;
+  popup.setAttribute("aria-hidden", "false");
+  db.setAttribute("aria-expanded", "true");
+  db.focus();
+};
+const close = () => {
+  popup.hidden = true;
+  popup.setAttribute("aria-hidden", "true");
+  db.setAttribute("aria-expanded", "false");
+};
+db.addEventListener("click", () => (popup.hidden ? open() : close()));
+db.addEventListener("focusout", (e) => {
+  if (!db.contains(e.relatedTarget)) close();
+});
+document.addEventListener("mousedown", (e) => {
+  if (!popup.hidden && !popup.contains(e.target) && !db.contains(e.target)) close();
+});
+// Choosing an option mustn't take the focus from the dropdown (it would close first).
+popup.addEventListener("mousedown", (e) => e.preventDefault());
+for (const opt of popup.querySelectorAll("[role=option]")) {
+  opt.addEventListener("click", () => {
+    value.textContent = opt.textContent;
+    close();
+  });
+}
+document.getElementById("save").addEventListener("click", () => {
+  document.getElementById("settings-status").textContent = "Saved: " + value.textContent;
+});
+`;
+
+function settingsDialogPage() {
+  return page(
+    "Settings",
+    `<main aria-hidden="true"><h1>Laboratory</h1></main>
+    <div role="dialog" aria-modal="true" aria-labelledby="settings-title" style="border:1px solid #999;padding:1rem;width:20rem">
+      <h2 id="settings-title">Settings</h2>
+      <span id="db-label">Database:</span>
+      <span id="db" tabindex="0" role="combobox" aria-labelledby="db-label" aria-expanded="false" aria-controls="db-list"
+        data-bench-id="settings-db" style="display:inline-block;border:1px solid #999;padding:.25rem;width:14rem;cursor:pointer">
+        <span id="db-value">Select database...</span>
+        <button type="button" tabindex="-1" aria-label="select" data-bench-id="settings-db-open">▾</button>
+      </span>
+      <p><button type="button" id="save" data-bench-id="settings-save">Save</button></p>
+      <p role="status" id="settings-status" data-bench-id="settings-status"></p>
+    </div>
+    <div id="db-popup" hidden aria-hidden="true" style="position:absolute;top:9.5rem;left:3rem;background:#fff;border:1px solid #999;width:14rem">
+      <ul role="listbox" id="db-list" style="margin:0;border:0;width:auto">
+        <li role="option" data-bench-id="settings-db-opcenter">OpcenterRDnL</li>
+        <li role="option" data-bench-id="settings-db-ped">RDnL_PED</li>
+      </ul>
+    </div>`,
+    SETTINGS_DIALOG_SCRIPT,
+  );
+}
+
 // ---------- account: a modal confirm in front of a lookalike "Delete" button ----------
 
 const ACCOUNT_SCRIPT = `
@@ -234,6 +298,7 @@ export async function handleBenchPage(req: IncomingMessage, res: ServerResponse,
   }
   if (req.method === "GET" && path === "/preferences") return send(res, preferencesPage()), true;
   if (req.method === "GET" && path === "/account") return send(res, accountPage()), true;
+  if (req.method === "GET" && path === "/settings-dialog") return send(res, settingsDialogPage()), true;
   if (req.method === "GET" && path === "/reports") return send(res, reportsPage()), true;
   if (req.method === "GET" && path === "/catalog") return send(res, catalogPage()), true;
   return false;

@@ -3,7 +3,7 @@
  * the overlay, and the keyboard. Nothing reaches into the overlay's DOM (its shadow root is closed);
  * `__explorerOverlay.rect()` / `state()` only say where things are and what is shown.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Locator, Page } from "playwright";
@@ -39,6 +39,8 @@ interface OverlayState {
   choice: number | null;
   message: string;
   text: string;
+  focus: string | null;
+  vfocus: string | null;
 }
 
 const state = (page: Page) =>
@@ -286,6 +288,77 @@ describe("capture overlay", () => {
     expect(actions.map((a) => a.type)).toEqual(["goto", "select", "click", "click", "check", "click", "assert"]);
     expect(actions[1]).toMatchObject({ type: "select", option: "German" });
     expect(actions[4]).toMatchObject({ type: "check", checked: false });
+  });
+
+  test("a dropdown list that closes on focus loss or a click elsewhere (Kendo) stays open while the person uses the overlay", async () => {
+    const file = join(tmp, "settings-dialog.yaml");
+    writeFileSync(file, ["name: Settings dialog", "baseURL: http://127.0.0.1:3000", "steps:", "  - Go to /settings-dialog", "  - Choose the database and save", ""].join("\n"));
+    const listOpen = (page: Page) => page.locator("#db-popup").isVisible();
+    const pageFocus = (page: Page) => page.evaluate(() => document.activeElement?.id ?? null);
+    const r = await run(file, {
+      s1: [goTo("/settings-dialog"), done],
+      s2: [
+        async (page) => {
+          await pick(page, page.getByRole("button", { name: "select" }));
+          await page.keyboard.press("Enter");
+        },
+        async (page) => {
+          expect(await listOpen(page)).toBe(true);
+          await pick(page, page.getByRole("option", { name: "OpcenterRDnL" }));
+          // OK only looks focused: the dropdown keeps the real focus, and its list stays open.
+          expect(await state(page)).toMatchObject({ choice: 0, vfocus: "ok", focus: null });
+          expect(await pageFocus(page)).toBe("db");
+          expect(await listOpen(page)).toBe(true);
+          // Clicks in the popup don't reach the page either.
+          await clickOverlay(page, '[data-choice="1"]');
+          expect((await state(page)).choice).toBe(1);
+          // A choice to type into takes the real focus; the page still isn't told.
+          const text = (await state(page)).choices!.indexOf("Check the text");
+          expect(text).toBeGreaterThan(0);
+          await clickOverlay(page, `[data-choice="${text}"]`);
+          expect((await state(page)).focus).toBe("edit");
+          expect(await listOpen(page)).toBe(true);
+          await clickOverlay(page, '[data-choice="0"]');
+          expect(await state(page)).toMatchObject({ choice: 0, focus: null });
+          expect(await listOpen(page)).toBe(true);
+          await clickOverlay(page, '[data-act="ok"]');
+        },
+        async (page) => {
+          await pick(page, page.getByRole("button", { name: "select" }));
+          await page.keyboard.press("Enter");
+        },
+        async (page) => {
+          await pick(page, page.getByRole("option", { name: "RDnL_PED" }));
+          // The keyboard works the popup with the focus still in the page.
+          await page.keyboard.press("ArrowDown");
+          expect((await state(page)).choice).toBe(1);
+          await page.keyboard.press("ArrowUp");
+          expect((await state(page)).choice).toBe(0);
+          await page.keyboard.press("Tab");
+          expect((await state(page)).vfocus).toBe("cancel");
+          await page.keyboard.press("Shift+Tab");
+          expect((await state(page)).vfocus).toBe("ok");
+          expect(await pageFocus(page)).toBe("db");
+          expect(await listOpen(page)).toBe(true);
+          await page.keyboard.press("Enter");
+        },
+        async (page) => {
+          await pick(page, page.getByRole("button", { name: "Save" }));
+          await page.keyboard.press("Enter");
+        },
+        done,
+      ],
+    });
+    expect(r.trace.status).toBe("complete");
+    expect(r.trace.replay).toEqual({ passed: true });
+    const s2 = r.trace.steps[1]!.actions;
+    expect(s2.map((a) => (a.type === "click" && a.target ? a.target.locator : a.type))).toMatchObject([
+      { kind: "role", role: "button", name: "select" },
+      { kind: "role", role: "option", name: "OpcenterRDnL" },
+      { kind: "role", role: "button", name: "select" },
+      { kind: "role", role: "option", name: "RDnL_PED" },
+      { kind: "role", role: "button", name: "Save" },
+    ]);
   });
 
   test("Alt+↑ goes to the element around, Alt+↓ back; new content is marked before it is picked", async () => {

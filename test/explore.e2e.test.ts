@@ -547,6 +547,32 @@ describe("aria-ref selector (not in Playwright's typed API)", () => {
     }
   }, 20_000);
 
+  test("an option whose list closed (outside a modal dialog, like Kendo's) is 'no longer shown', not 'behind the dialog'", async () => {
+    const { browser } = await launchBrowser({ channel });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`<main aria-hidden="true"><h1>App</h1></main>
+        <div role="dialog" aria-modal="true" aria-label="Settings"><button aria-label="select">v</button></div>
+        <div id="popup"><ul role="listbox"><li role="option">OpcenterRDnL</li></ul></div>`);
+      const redactor = new Redactor();
+      const snap = await takeSnapshot(page, redactor);
+      const node = [...snap.byRef.values()].find((n) => n.role === "option");
+      expect(node).toBeDefined();
+      const handle = (await page.locator("li").elementHandle())!;
+      // The list closes (focus went elsewhere) between the snapshot and the action.
+      await page.evaluate(() => {
+        const p = document.getElementById("popup")!;
+        p.setAttribute("aria-hidden", "true");
+        p.style.display = "none";
+      });
+      await expect(
+        synthesizeTarget(page, node!.ref!, node!, handle, redactor, { testIdAttribute: "data-testid" }),
+      ).rejects.toThrow(/is no longer shown: the list or menu it was in has closed/);
+    } finally {
+      await browser.close();
+    }
+  }, 20_000);
+
   test("a clickable tile whose text is in a child element gets a locator (Opcenter launch pad)", async () => {
     const { browser } = await launchBrowser({ channel });
     try {
