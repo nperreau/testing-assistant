@@ -1,0 +1,521 @@
+// The capture overlay, run in the page under test (installed by overlay.ts as an init script).
+// Plain browser JavaScript: it is sent to the page as text, as written.
+//
+// During a person's turn it shows the step in a bar, highlights the element under the pointer
+// (snapped to what will be targeted), and on click freezes it and opens a popup with the likely
+// action first. Everything else the page would get from the person (clicks, keys) is held back
+// while the turn lasts. Outside a turn it is not in the page at all.
+//
+// It lives in a closed shadow root on an aria-hidden host, so the page's CSS, the accessibility
+// snapshot and locators don't see it; and it is taken out of the document between turns.
+//
+// `targetFor(el)` → { el, ref, role } | undefined   (tags.ts)
+// `cfg`: { binding, tagProp, genProp, controls }
+(targetFor, cfg) => {
+  if (window.top !== window || window.__explorerOverlay) return;
+
+  const send = (msg) => window[cfg.binding](msg);
+
+  // ---------- state ----------
+  let turn = null; // the turn shown; null outside a turn
+  let hover = null; // { el, ref, role } under the pointer
+  let stack = []; // Alt+↑ history, to come back down with Alt+↓
+  let picked = null; // { target, info, index, edits } once clicked
+  let prompt = null; // the bar's inline prompt: { act, label, value }
+  let sent = false; // an answer is on its way: wait for the next turn
+  let message = ""; // a short note in the bar (nothing to pick here, …)
+  let dirty = false; // the page changed since its elements were marked
+  let refreshing = null; // the refresh in flight
+  let lastRefresh = 0;
+  let pointer = null; // last pointer position { x, y }
+  let barAtBottom = true; // the top of a page usually holds what gets picked (headings, navigation)
+
+  // ---------- DOM ----------
+  const host = document.createElement("explorer-capture");
+  host.setAttribute("aria-hidden", "true");
+  host.style.cssText = "all: initial; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; display: block;";
+  const root = host.attachShadow({ mode: "closed" });
+  root.innerHTML = `<style>
+    * { box-sizing: border-box; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .box { position: fixed; border: 2px solid #0a84ff; background: rgba(10,132,255,.12); border-radius: 3px; display: none; pointer-events: none; }
+    .box.picked { border-color: #ff9f0a; background: rgba(255,159,10,.14); }
+    .tag { position: fixed; display: none; pointer-events: none; background: #0a84ff; color: #fff; padding: 1px 6px; border-radius: 3px; font-size: 12px; white-space: nowrap; }
+    .bar { position: fixed; left: 50%; transform: translateX(-50%); top: 8px; width: min(760px, calc(100vw - 16px)); pointer-events: auto;
+      background: #1f2328; color: #f0f3f6; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.35); padding: 8px 10px; }
+    .bar.bottom { top: auto; bottom: 8px; }
+    .bar .step b { color: #9cdcfe; }
+    .bar .last { color: #b5bcc4; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .warn { color: #ffcc66; }
+    .bar .error { color: #ff8a80; margin-top: 4px; }
+    .bar .note { color: #ffcc66; margin-top: 4px; }
+    .bar .hint { color: #8b949e; font-size: 12px; margin-top: 4px; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
+    button { background: #30363d; color: #f0f3f6; border: 1px solid #484f58; border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+    button:hover { background: #3b434b; }
+    button.primary { background: #0a84ff; border-color: #0a84ff; }
+    input[type=text], select { background: #0d1117; color: #f0f3f6; border: 1px solid #484f58; border-radius: 5px; padding: 3px 6px; min-width: 0; }
+    input[type=text] { flex: 1; }
+    .popup { position: fixed; display: none; pointer-events: auto; width: 340px; background: #1f2328; color: #f0f3f6; border-radius: 8px;
+      box-shadow: 0 6px 24px rgba(0,0,0,.35); padding: 8px 10px; }
+    .popup .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .popup .title small { color: #8b949e; font-weight: normal; }
+    .popup label.choice { display: flex; gap: 6px; align-items: center; padding: 2px 0; cursor: pointer; }
+    .chip { font-size: 12px; padding: 1px 6px; background: #21262d; }
+  </style>
+  <div class="box"></div><div class="tag"></div><div class="popup"></div><div class="bar"></div>`;
+  const $ = (sel) => root.querySelector(sel);
+  const box = $(".box");
+  const tag = $(".tag");
+  const bar = $(".bar");
+  const popup = $(".popup");
+
+  const h = (name, attrs, ...children) => {
+    const e = document.createElement(name);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === "class") e.className = v;
+      else if (k in e && typeof v !== "string") e[k] = v;
+      else e.setAttribute(k, v === true ? "" : v);
+    }
+    for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) e.append(c);
+    return e;
+  };
+
+  // Keys and input typed into the overlay stay in it: the page never hears them.
+  for (const type of ["keydown", "keyup", "keypress", "input", "beforeinput", "focusin", "focusout", "paste"]) {
+    root.addEventListener(type, (e) => e.stopPropagation());
+  }
+
+  // ---------- marks ----------
+  const tagOf = (e) => {
+    const t = e && e[cfg.tagProp];
+    return t && t.gen === window[cfg.genProp] ? { el: e, ref: t.ref, role: t.role } : undefined;
+  };
+  const parentOf = (e) => {
+    if (e.parentElement) return e.parentElement;
+    const r = e.getRootNode && e.getRootNode();
+    return r && r.host ? r.host : null;
+  };
+  /** The marked element around `t`, any role. */
+  const markedParent = (t) => {
+    for (let cur = parentOf(t.el); cur; cur = parentOf(cur)) {
+      const p = tagOf(cur);
+      if (p) return p;
+    }
+    return undefined;
+  };
+  const isControl = (t) => !!t && cfg.controls.includes(t.role);
+  const inOverlay = (e) => e.composedPath().includes(host);
+
+  // The page changed: its new elements aren't marked yet. Our own host doesn't count.
+  const observer = new MutationObserver((records) => {
+    for (const r of records) {
+      if (r.target === host || [...r.addedNodes, ...r.removedNodes].includes(host)) continue;
+      dirty = true;
+      return;
+    }
+  });
+
+  const refresh = () => {
+    if (!refreshing) {
+      refreshing = (async () => {
+        try {
+          await send({ type: "refresh" });
+        } finally {
+          dirty = false;
+          lastRefresh = Date.now();
+          refreshing = null;
+        }
+      })();
+    }
+    return refreshing;
+  };
+
+  // ---------- drawing ----------
+  const current = () => (picked ? picked.target : hover);
+
+  const drawBox = () => {
+    const t = current();
+    if (!turn || !t || !t.el.isConnected) {
+      box.style.display = tag.style.display = "none";
+      return;
+    }
+    const r = t.el.getBoundingClientRect();
+    Object.assign(box.style, { display: "block", left: `${r.left - 2}px`, top: `${r.top - 2}px`, width: `${r.width + 4}px`, height: `${r.height + 4}px` });
+    box.classList.toggle("picked", !!picked);
+    tag.textContent = picked && picked.info ? `${picked.info.role}${picked.info.name ? ` “${picked.info.name}”` : ""}` : t.role;
+    Object.assign(tag.style, { display: "block", left: `${Math.max(0, r.left)}px`, top: `${r.top >= 22 ? r.top - 22 : r.bottom + 4}px` });
+    if (picked && popup.style.display === "block") placePopup(r);
+  };
+
+  const placePopup = (r) => {
+    const pw = popup.offsetWidth || 340;
+    const ph = popup.offsetHeight || 200;
+    const below = r.bottom + 8;
+    const top = below + ph < innerHeight ? below : Math.max(8, r.top - ph - 8);
+    const left = Math.min(Math.max(8, r.left), innerWidth - pw - 8);
+    Object.assign(popup.style, { left: `${left}px`, top: `${top}px` });
+  };
+
+  /** Appends the children that are there (no "null" text for the ones left out). */
+  const fill = (el, ...kids) => el.append(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+
+  const drawBar = () => {
+    // Keep what was typed in the prompt across redraws.
+    const typed = root.querySelector('[data-act="prompt-input"]');
+    if (prompt && typed) prompt.value = typed.value;
+    bar.className = `bar${barAtBottom ? " bottom" : ""}`;
+    bar.replaceChildren();
+    if (!turn) return;
+    fill(bar, 
+      h("div", { class: "step" }, h("b", {}, `Step ${turn.stepNumber} of ${turn.stepCount}`), " ", turn.stepText),
+      turn.lastRecorded
+        ? h("div", { class: "last" }, `Recorded: ${turn.lastRecorded.summary}`, turn.lastRecorded.fragile ? h("span", { class: "warn" }, "  ⚠ fragile locator: pick a more specific element if you can") : null)
+        : null,
+      turn.lastError ? h("div", { class: "error" }, turn.lastError) : null,
+      message ? h("div", { class: "note" }, message) : null,
+    );
+    if (sent) {
+      fill(bar, h("div", { class: "hint" }, "Recording…"));
+      return;
+    }
+    if (prompt) {
+      const input = h("input", { type: "text", value: prompt.value, "data-act": "prompt-input" });
+      fill(
+        bar,
+        h("div", { class: "row" }, h("span", {}, prompt.label), input, h("button", { class: "primary", "data-act": "prompt-ok" }, "OK"), h("button", { "data-act": "prompt-cancel" }, "Cancel")),
+      );
+      input.focus();
+      return;
+    }
+    fill(
+      bar,
+      h("div", { class: "hint" }, "Point at an element and click it · Alt+↑ / Alt+↓: the element around it / back · Esc: cancel"),
+      h(
+        "div",
+        { class: "row" },
+        h("button", { class: "primary", "data-act": "done" }, "Step done"),
+        h("button", { "data-act": "goto" }, "Go to URL…"),
+        h("button", { "data-act": "press" }, "Press key…"),
+        h("button", { "data-act": "url" }, "Check the URL…"),
+        h("button", { "data-act": "fail" }, "Can't do this step…"),
+        h("button", { "data-act": "move", title: "Move this bar" }, barAtBottom ? "↑" : "↓"),
+      ),
+    );
+  };
+
+  const FIELD = { value: "value", expected: "expected", option: "option", checked: "checked", key: "key" };
+
+  const drawPopup = () => {
+    if (!picked || !picked.info) {
+      popup.style.display = "none";
+      return;
+    }
+    // Keep what was typed in the editor across redraws.
+    if (popup.style.display === "block") readEdit();
+    const { info } = picked;
+    const choice = info.choices[picked.index];
+    const field = choice.edit && FIELD[choice.edit];
+    const value = field ? (field in picked.edits ? picked.edits[field] : choice.decision[field]) : undefined;
+
+    let editor = null;
+    if (choice.edit === "option") {
+      editor = h("select", { "data-act": "edit", "data-field": field }, choice.options.map((o) => h("option", { value: o, selected: o === value }, o)));
+    } else if (choice.edit === "checked") {
+      editor = h("label", { class: "choice" }, h("input", { type: "checkbox", "data-act": "edit", "data-field": field, checked: !!value }), "checked");
+    } else if (field) {
+      editor = h("input", { type: "text", value: value ?? "", "data-act": "edit", "data-field": field });
+    }
+    const vars =
+      (choice.edit === "value" || choice.edit === "expected") && turn.variables.length
+        ? h("div", { class: "row" }, "Use:", turn.variables.map((v) => h("button", { class: "chip", "data-var": v }, `{{${v}}}`)))
+        : null;
+
+    popup.replaceChildren();
+    fill(
+      popup,
+      h("div", { class: "title" }, `${info.role}${info.name ? ` “${info.name}”` : ""} `, h("small", {}, info.ref)),
+      h(
+        "div",
+        { style: "margin-top:4px" },
+        info.choices.map((c, i) =>
+          h("label", { class: "choice" }, h("input", { type: "radio", name: "choice", "data-choice": String(i), checked: i === picked.index }), c.label),
+        ),
+      ),
+      editor ? h("div", { class: "row" }, editor) : null,
+      vars,
+      h("div", { class: "row" }, h("button", { class: "primary", "data-act": "ok" }, "OK ⏎"), h("button", { "data-act": "cancel" }, "Cancel")),
+    );
+    popup.style.display = "block";
+    drawBox();
+    const focus = popup.querySelector('[data-act="edit"]') || popup.querySelector('[data-act="ok"]');
+    if (focus) focus.focus();
+  };
+
+  const draw = () => {
+    drawBar();
+    drawPopup();
+    drawBox();
+  };
+
+  // ---------- answering ----------
+  const answer = (decision) => {
+    sent = true;
+    picked = null;
+    prompt = null;
+    message = "";
+    draw();
+    send({ type: "answer", decision });
+  };
+
+  const readEdit = () => {
+    // The editor says which field it edits: it may be from the choice shown before a switch.
+    const e = popup.querySelector('[data-act="edit"]');
+    if (!e || !picked) return;
+    picked.edits[e.getAttribute("data-field")] = e.type === "checkbox" ? e.checked : e.value;
+  };
+
+  const confirmPick = () => {
+    readEdit();
+    // Only the chosen action's own field: text typed for another choice must not come along.
+    const choice = picked.info.choices[picked.index];
+    const field = choice.edit && FIELD[choice.edit];
+    answer(field && field in picked.edits ? { ...choice.decision, [field]: picked.edits[field] } : choice.decision);
+  };
+
+  const cancel = () => {
+    if (prompt) prompt = null;
+    else if (picked) {
+      picked = null;
+      stack = [];
+    }
+    message = "";
+    draw();
+  };
+
+  /** Freezes `t` and asks what can be done with it. */
+  const pick = async (t) => {
+    picked = { target: t, info: null, index: 0, edits: {} };
+    message = "";
+    draw();
+    const info = await send({ type: "choices", ref: t.ref });
+    if (!picked || picked.target !== t) return;
+    if (!info) {
+      picked = null;
+      dirty = true;
+      message = "That element changed: point at it again.";
+      draw();
+      return;
+    }
+    picked.info = info;
+    draw();
+  };
+
+  const startPrompt = (act) => {
+    const path = location.pathname + location.search;
+    const prompts = {
+      goto: { label: "Go to", value: path },
+      press: { label: "Press key", value: "Enter" },
+      url: { label: "The URL is", value: path },
+      fail: { label: "Why not?", value: "" },
+    };
+    prompt = { act, ...prompts[act] };
+    picked = null;
+    draw();
+  };
+
+  const confirmPrompt = () => {
+    const v = (root.querySelector('[data-act="prompt-input"]') || {}).value || "";
+    const act = prompt.act;
+    if (act === "fail" && !v.trim()) {
+      message = "Say why the step can't be done.";
+      draw();
+      return;
+    }
+    const decisions = {
+      goto: { action: "goto", url: v },
+      press: { action: "press", key: v },
+      url: { action: "assert", kind: "url", expected: v },
+      fail: { action: "fail", reason: v },
+    };
+    answer(decisions[act]);
+  };
+
+  root.addEventListener("click", (e) => {
+    if (!turn || sent) return;
+    const el = e.target.closest ? e.target : null;
+    const act = el && el.closest("[data-act]") && el.closest("[data-act]").getAttribute("data-act");
+    const v = el && el.closest("[data-var]") && el.closest("[data-var]").getAttribute("data-var");
+    if (v) {
+      const input = popup.querySelector('[data-act="edit"]');
+      if (input) input.value = `{{${v}}}`;
+      readEdit();
+      return;
+    }
+    if (act === "done") answer({ action: "done" });
+    else if (act === "goto" || act === "press" || act === "url" || act === "fail") startPrompt(act);
+    else if (act === "prompt-ok") confirmPrompt();
+    else if (act === "prompt-cancel" || act === "cancel") cancel();
+    else if (act === "ok") confirmPick();
+    else if (act === "move") {
+      barAtBottom = !barAtBottom;
+      drawBar();
+    }
+  });
+  root.addEventListener("change", (e) => {
+    const i = e.target.getAttribute && e.target.getAttribute("data-choice");
+    if (i !== null && i !== undefined && picked) {
+      readEdit();
+      picked.index = Number(i);
+      drawPopup();
+    } else readEdit();
+  });
+  root.addEventListener("keydown", (e) => {
+    if (!turn || sent) return;
+    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      onKey(e);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      cancel();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (prompt) confirmPrompt();
+      else if (picked && picked.info) confirmPick();
+    }
+  });
+
+  // ---------- the page, while it's the person's turn ----------
+  const point = (x, y) => {
+    const el = document.elementFromPoint(x, y);
+    return el && el !== host ? targetFor(el) : undefined;
+  };
+
+  const onMove = (e) => {
+    pointer = { x: e.clientX, y: e.clientY };
+    if (!turn || sent || picked || prompt) return;
+    const t = point(e.clientX, e.clientY);
+    if ((!t || !isControl(t)) && dirty && Date.now() - lastRefresh > 500) {
+      // Pointing into something new (an opened menu…): mark it, then look again.
+      refresh().then(() => {
+        if (pointer && !picked) {
+          hover = point(pointer.x, pointer.y) || null;
+          drawBox();
+        }
+      });
+    }
+    if (!t || !hover || t.el !== hover.el) {
+      hover = t || null;
+      stack = [];
+      drawBox();
+    }
+  };
+
+  const onClick = async (e) => {
+    if (prompt || sent) return;
+    if (picked) {
+      cancel();
+      return;
+    }
+    let t = point(e.clientX, e.clientY);
+    if (dirty && (!t || !isControl(t))) {
+      await refresh();
+      t = point(e.clientX, e.clientY);
+    }
+    if (hover && t && hover.el !== t.el && stack.length) t = hover; // keep an Alt+↑ choice
+    if (!t) {
+      message = "Nothing to pick there.";
+      drawBar();
+      return;
+    }
+    pick(t);
+  };
+
+  const onKey = (e) => {
+    if (e.key === "Escape") return cancel();
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    const t = current();
+    if (!t) return;
+    let next;
+    if (e.key === "ArrowUp") {
+      next = markedParent(t);
+      if (next) stack.push(t);
+    } else next = stack.pop();
+    if (!next) return;
+    if (picked) pick(next);
+    else {
+      hover = next;
+      drawBox();
+    }
+  };
+
+  const HELD = ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "touchstart", "touchend",
+    "keydown", "keyup", "keypress", "beforeinput", "input", "submit", "paste"];
+  for (const type of HELD) {
+    window.addEventListener(
+      type,
+      (e) => {
+        if (!turn || inOverlay(e)) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (type === "click") onClick(e);
+        else if (type === "keydown") onKey(e);
+      },
+      true,
+    );
+  }
+  window.addEventListener("mousemove", (e) => onMove(e), { capture: true, passive: true });
+  window.addEventListener("scroll", () => turn && drawBox(), { capture: true, passive: true });
+  window.addEventListener("resize", () => turn && drawBox(), { passive: true });
+
+  // ---------- what the server calls ----------
+  window.__explorerOverlay = {
+    show(t) {
+      turn = t;
+      sent = false;
+      picked = null;
+      prompt = null;
+      message = "";
+      stack = [];
+      dirty = false;
+      lastRefresh = Date.now();
+      if (!host.isConnected) document.documentElement.appendChild(host);
+      observer.disconnect();
+      observer.observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, characterData: true,
+        attributeFilter: ["hidden", "style", "class", "open", "aria-hidden", "aria-expanded", "disabled"],
+      });
+      hover = pointer ? point(pointer.x, pointer.y) || null : null;
+      draw();
+    },
+    hide() {
+      turn = null;
+      hover = picked = prompt = null;
+      observer.disconnect();
+      host.remove();
+    },
+    /** Where a part of the overlay is (tests): a selector inside the overlay. */
+    rect(selector) {
+      const e = root.querySelector(selector);
+      if (!e) return null;
+      const r = e.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    },
+    /** What the overlay shows (tests). */
+    state() {
+      return {
+        turn: !!turn,
+        sent,
+        hover: hover ? hover.ref : null,
+        picked: picked ? picked.target.ref : null,
+        choices: picked && picked.info ? picked.info.choices.map((c) => c.label) : null,
+        choice: picked && picked.info ? picked.index : null,
+        message,
+        prompt: prompt ? prompt.act : null,
+        /** What has the keyboard: the data-act of the focused part of the overlay. */
+        focus: root.activeElement ? root.activeElement.getAttribute("data-act") : null,
+        text: bar.textContent,
+      };
+    },
+  };
+};

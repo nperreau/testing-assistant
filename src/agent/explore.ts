@@ -347,7 +347,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         let decidedOn = snap;
         try {
           const res = await decider.decide(
-            { stepId: step.id, stepText: step.text, turn, decision: decisionIndex, state: input, snapshot: snap, page, signal: opts.signal },
+            { stepId: step.id, stepText: step.text, turn, decision: decisionIndex, state: input, actions: [...step.actions], snapshot: snap, page, signal: opts.signal },
             hooks,
           );
           decision = res.decision;
@@ -381,7 +381,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             emit({
               type: "warning",
               message:
-                `Step ${n} passed without any action: the model said it was already done` +
+                `Step ${n} passed without any action: ${decider.kind === "human" ? "it was marked done" : "the model said it was already done"}` +
                 `${decision.reason ? ` (“${decision.reason}”)` : ""}. ` +
                 `Nothing was recorded for it, so the test won't check it. ` +
                 `If the step wasn't really done, reword it or add an assertion step.`,
@@ -393,7 +393,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         }
         if (decision.action === "fail") {
           step.status = "failed";
-          step.failure = redactor.redact(`model gave up: ${decision.reason}`);
+          step.failure = redactor.redact(`${decider.kind === "human" ? "gave up" : "model gave up"}: ${decision.reason}`);
           break;
         }
 

@@ -26,6 +26,8 @@ export interface HumanTurn {
   url: string;
   /** Actions already done in this step, one line each. */
   done: string[];
+  /** The last action recorded in this step, as recorded (with its locator), and whether that locator is fragile. */
+  lastRecorded?: { summary: string; fragile: boolean };
   /** Attempts in this step that didn't work, with why. */
   failed: string[];
   /** Why the last attempt didn't work: the harness's rejection, or a problem with the answer itself. */
@@ -93,6 +95,11 @@ export class HumanDecider implements Decider {
     const st = s.state;
     let problem = st.lastError;
     const max = this.opts.maxInvalidAnswers ?? 20;
+    const last = s.actions.at(-1);
+    const lastRecorded =
+      last && st.done.length
+        ? { summary: st.done.at(-1)!, fragile: "target" in last && !!last.target?.fragile }
+        : undefined;
     for (let invalid = 0; ; invalid++) {
       if (invalid >= max) throw new DecideError(`${max} unusable answers in a row from the capture: ${problem}`);
       const turn: HumanTurn = {
@@ -103,6 +110,7 @@ export class HumanDecider implements Decider {
         turn: s.turn,
         url: snap.url,
         done: st.done,
+        ...(lastRecorded ? { lastRecorded } : {}),
         failed: st.failed ?? [],
         ...(problem ? { lastError: problem } : {}),
         variables: st.variables,

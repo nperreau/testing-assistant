@@ -62,26 +62,27 @@ export const CONTROL_ROLES = [
 ];
 
 /**
- * The ref the person means when pointing at `el`: the nearest marked element going up (out of
- * shadow roots too), unless it sits inside a control (a button, a link, a field…): then the
- * control. A label stands for its control: pointing at "Email notifications" means the checkbox.
+ * The marked element the person means when pointing at `el`, as `{ el, ref, role }`: the nearest
+ * marked element going up (out of shadow roots too), unless it sits inside a control (a button,
+ * a link, a field…): then the control. A label stands for its control: pointing at "Email
+ * notifications" means the checkbox. Undefined: nothing marked there.
  * Runs in the page (a source string: the overlay embeds it, and no eval is needed).
  */
-export const refForElementSource = `(el) => {
+export const targetForElementSource = `(el) => {
   const gen = window[${JSON.stringify(GEN_PROP)}];
   const controls = ${JSON.stringify(CONTROL_ROLES)};
   const tagOf = (e) => {
     const t = e && e[${JSON.stringify(TAG_PROP)}];
-    return t && t.gen === gen ? t : undefined;
+    return t && t.gen === gen ? { el: e, ref: t.ref, role: t.role } : undefined;
   };
   const label = el && el.closest ? el.closest("label") : null;
-  if (label && label.control && tagOf(label.control)) return tagOf(label.control).ref;
+  if (label && label.control && tagOf(label.control)) return tagOf(label.control);
   let nearest;
   let cur = el;
   while (cur) {
     const t = tagOf(cur);
-    if (t && controls.includes(t.role)) return t.ref;
-    if (t && !nearest) nearest = t.ref;
+    if (t && controls.includes(t.role)) return t;
+    if (t && !nearest) nearest = t;
     if (cur.parentElement) cur = cur.parentElement;
     else {
       const root = cur.getRootNode && cur.getRootNode();
@@ -94,6 +95,6 @@ export const refForElementSource = `(el) => {
 /** The ref behind the element at a point of the viewport (CSS pixels), if any. */
 export async function refAtPoint(page: Page, x: number, y: number): Promise<string | undefined> {
   // A string, not eval in the page: pages with a strict Content-Security-Policy forbid eval.
-  const r = await page.evaluate<string | null>(`(${refForElementSource})(document.elementFromPoint(${x}, ${y})) ?? null`);
+  const r = await page.evaluate<string | null>(`((${targetForElementSource})(document.elementFromPoint(${x}, ${y})) || {}).ref ?? null`);
   return r ?? undefined;
 }

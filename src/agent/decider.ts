@@ -14,6 +14,7 @@ import type { Page } from "playwright";
 import type { Snapshot } from "../browser/snapshot.ts";
 import type { DecisionLogEntry } from "../llm/log.ts";
 import type { TokenUsage } from "../llm/types.ts";
+import type { TraceAction } from "../trace/trace.schema.ts";
 import type { Decision } from "./actions.schema.ts";
 import type { ActivityPhase, ExploreEvent } from "./explore.ts";
 import type { PromptState } from "./prompt.ts";
@@ -28,6 +29,8 @@ export interface Situation {
   decision: number;
   /** The situation as data: URL, steps, what was done and what failed, the last error, variables, the rendered snapshot. */
   state: PromptState;
+  /** The actions recorded so far in this step, in order (the same as `state.done`, as recorded). */
+  actions: readonly TraceAction[];
   snapshot: Snapshot;
   /** The live page. */
   page: Page;
