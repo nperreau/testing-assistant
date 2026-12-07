@@ -108,13 +108,13 @@ export function ConnectDialog({ onClose, onConnected }: { onClose(): void; onCon
             </select>
           </label>
           <p className="muted small">
-            Models that aren't loaded yet are loaded by LM Studio on first use, which can take a while. The model is added to Settings → Models,
+            Models that aren't loaded yet are loaded by LM Studio on first use, which can take a while. A model profile is made for it in Settings → Model profiles,
             where you can change its settings.
           </p>
           {error && <p className="error-text">✗ {error}</p>}
           <div className="modal-actions">
             <button className="btn primary" disabled={!model || adding} onClick={() => void use()}>
-              {adding ? "Adding…" : "Use this model"}
+              {adding ? "Testing the model…" : "Use this model"}
             </button>
           </div>
         </div>

@@ -9,7 +9,7 @@ interface Props {
   /** The providers' model lists, for adding models (null while looking). */
   models: ProviderModels[] | null;
   initialTab?: SettingsTab;
-  /** Open Models on "Add a model". */
+  /** Open Model profiles on "Add model profile". */
   startAdding?: boolean;
   onClose(): void;
   onSaved(s: PublicSettings): void;
@@ -18,7 +18,7 @@ interface Props {
 
 const TABS = [
   { id: "appearance", label: "Appearance" },
-  { id: "models", label: "Models" },
+  { id: "models", label: "Model profiles" },
   { id: "providers", label: "AI providers" },
   { id: "behavior", label: "Model behavior" },
   { id: "browser", label: "Browser" },
@@ -114,7 +114,7 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, onCl
           <ModelsPanel
             settings={s}
             profiles={s.profiles}
-            onChange={(profiles) => setS((cur) => ({ ...cur, profiles }))}
+            onChange={(update) => setS((cur) => ({ ...cur, profiles: update(cur.profiles) }))}
             models={models}
             startAdding={startAdding}
             onError={onError}
@@ -124,7 +124,7 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, onCl
         <section className="settings-panel" role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden={tab !== "providers"}>
           <h4>AI providers</h4>
           <p className="muted small">
-            Turn on the servers you use, then add the models you want to run from them in Models. Ollama is called through its native API (its OpenAI-style endpoint cuts long prompts to 2048 tokens).
+            Turn on the servers you use, then make a model profile for each model you want to run, in Model profiles. Ollama is called through its native API (its OpenAI-style endpoint cuts long prompts to 2048 tokens).
           </p>
           <div className="providers">
             {s.providers.map((p) => {
@@ -189,7 +189,7 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, onCl
         <section className="settings-panel" role="tabpanel" id="settings-panel-behavior" aria-labelledby="settings-tab-behavior" hidden={tab !== "behavior"}>
           <div>
             <h4>Model behavior</h4>
-            <p className="muted small">Defaults for every model. In Models, a model can set its own token limits, temperature, JSON output and reason asking.</p>
+            <p className="muted small">Defaults for every model profile. A model profile can set its own token limits, temperature, JSON output and reason asking.</p>
             <label className="field">
               <span>JSON output</span>
               <select value={s.json} onChange={(e) => setS({ ...s, json: e.target.value as Settings["json"] })}>

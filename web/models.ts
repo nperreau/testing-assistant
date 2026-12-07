@@ -1,6 +1,6 @@
 /**
  * The model picker's data, shared by the chat and the "write steps from text" dialog: the
- * profiles from Settings → Models. The picked one is remembered in localStorage, so both start on
+ * profiles from Settings → Model profiles. The picked one is remembered in localStorage, so both start on
  * the same one.
  */
 import type { Profile, ProviderModels, PublicSettings } from "./api.ts";

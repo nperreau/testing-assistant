@@ -132,7 +132,7 @@ export function DraftFromText({ draft, settings, models, onApply, onClose }: Pro
             <label className="field">
               <span>Model</span>
               <select value={choice} onChange={(e) => setChoice(e.target.value)} disabled={working} aria-label="Model">
-                {all.length === 0 && <option value="">No models yet: add one in Settings → Models</option>}
+                {all.length === 0 && <option value="">No model profiles yet: add one in Settings → Model profiles</option>}
                 {groups.map((g) => (
                   <optgroup key={g.group} label={g.group}>
                     {g.items.map((i) => (

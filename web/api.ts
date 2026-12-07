@@ -80,8 +80,9 @@ export const api = {
   describeModel: (providerId: string, model: string) => call<ModelInfo>("POST", "models/describe", { providerId, model }),
   /** One real request: does it reason, does the server enforce the JSON schema. */
   testModel: (providerId: string, model: string, signal?: AbortSignal) => call<TestResult>("POST", "models/test", { providerId, model }, signal),
-  /** Adds (and saves) a profile for a provider's model. */
-  addProfile: (providerId: string, model: string) => call<{ settings: PublicSettings; profileId: string }>("POST", "profiles", { providerId, model }),
+  /** Adds (and saves) a profile for a provider's model, after testing it (one real request). */
+  addProfile: (providerId: string, model: string) =>
+    call<{ settings: PublicSettings; profileId: string; test: string | null }>("POST", "profiles", { providerId, model }),
   connectProvider: (url: string, name?: string, apiKey?: string) =>
     call<{ settings: PublicSettings; providerId: string; models: { id: string; detail?: string }[]; suggestedModel?: string }>(
       "POST",

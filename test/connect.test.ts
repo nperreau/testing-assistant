@@ -184,12 +184,19 @@ describe("model profiles from a connected server", () => {
     expect((await post("models/describe", { providerId: c.providerId, model: "qwen/qwen3.5-9b" })).data.capabilities).toEqual({});
   });
 
-  test("adding a model saves a profile with settings that follow from what it can do", async () => {
+  test("adding a model tests it, and saves a profile with settings that follow from what it can do", async () => {
     const { data: c } = await connect(lmUrl);
+    // The live test: the model reasons, and the server takes the JSON schema.
+    chatStatus = 200;
+    chatBody = JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ action: "fill", ref: "e6", value: "{{EMAIL}}" }), reasoning_content: "The email field first." }, finish_reason: "stop" }],
+    });
     const { status, data } = await post("profiles", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
     expect(status).toBe(201);
+    expect(data.test).toMatch(/reasoned/);
     const p = data.settings.profiles.find((x: { id: string }) => x.id === data.profileId);
-    expect(p).toMatchObject({ name: "qwen3-vl-8b", providerId: c.providerId, model: "qwen/qwen3-vl-8b", screenshots: "always", reasoning: "default" });
+    expect(p).toMatchObject({ name: "qwen3-vl-8b", providerId: c.providerId, model: "qwen/qwen3-vl-8b", screenshots: "always", reasoning: "on" });
+    expect(p.info.capabilities).toMatchObject({ reasoning: { value: "yes", source: "test" }, structured: { value: "yes", source: "test" }, vision: { source: "server" } });
     // The same model again is a second profile with its own name.
     const again = await post("profiles", { providerId: c.providerId, model: "qwen/qwen3-vl-8b" });
     const p2 = again.data.settings.profiles.find((x: { id: string }) => x.id === again.data.profileId);

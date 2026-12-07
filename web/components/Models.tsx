@@ -1,5 +1,5 @@
 /**
- * Settings → Models: the model profiles the run pickers offer. A profile is a provider's model plus
+ * Settings → Model profiles: the model profiles the run pickers offer. A profile is a provider's model plus
  * its own settings; Duplicate makes another profile of the same model with different settings.
  * Edits go into the dialog's draft and are saved with the dialog's Save.
  */
@@ -23,7 +23,8 @@ interface Props {
   settings: PublicSettings;
   /** The profiles being edited (the dialog's draft). */
   profiles: Profile[];
-  onChange(profiles: Profile[]): void;
+  /** Changes the profiles from their latest state (answers from the server arrive later). */
+  onChange(update: (profiles: Profile[]) => Profile[]): void;
   /** The providers' model lists (null while looking). */
   models: ProviderModels[] | null;
   startAdding?: boolean;
@@ -31,6 +32,20 @@ interface Props {
 }
 
 type View = { kind: "list" } | { kind: "pick" } | { kind: "edit"; id: string; isNew: boolean };
+type Patch = Partial<Profile> | ((p: Profile) => Partial<Profile>);
+/** A live test of a profile's model: running, or what it found. */
+type TestState = { running: true; abort: AbortController } | { running: false; result: TestResult } | { running: false; error: string };
+
+/** New knowledge about the model: kept except where the user set a capability by hand; settings follow it. */
+function learn(p: Profile, found: ModelInfo): Partial<Profile> {
+  const capabilities = { ...p.info.capabilities };
+  for (const k of CAPABILITIES) {
+    const c = found.capabilities[k];
+    if (c && c.value !== "unknown" && capabilities[k]?.source !== "you") capabilities[k] = c;
+  }
+  const info: ModelInfo = { ...p.info, ...found, capabilities };
+  return { ...prefill(p, p.info, info), info };
+}
 
 const JSON_LABELS: Record<Settings["json"], string> = {
   auto: "Automatic (best the server supports)",
@@ -45,11 +60,41 @@ export function ModelsPanel({ settings, profiles, onChange, models, startAdding,
   const [view, setView] = useState<View>(startAdding ? { kind: "pick" } : { kind: "list" });
   const editing = view.kind === "edit" ? profiles.find((p) => p.id === view.id) : undefined;
 
-  const update = (id: string, patch: Partial<Profile>) => onChange(profiles.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  const update = (id: string, patch: Patch) =>
+    onChange((ps) => ps.map((p) => (p.id === id ? { ...p, ...(typeof patch === "function" ? patch(p) : patch) } : p)));
 
+  // Live tests, by profile id. They go on while the editor is closed; closing Settings stops them.
+  const [tests, setTests] = useState<Record<string, TestState>>({});
+  const running = useRef(new Map<string, AbortController>());
+  useEffect(() => () => running.current.forEach((a) => a.abort()), []);
+
+  const runTest = async (p: Profile) => {
+    running.current.get(p.id)?.abort();
+    const abort = new AbortController();
+    running.current.set(p.id, abort);
+    setTests((t) => ({ ...t, [p.id]: { running: true, abort } }));
+    let state: TestState;
+    try {
+      const result = await api.testModel(p.providerId, p.model, abort.signal);
+      update(p.id, (cur) => learn(cur, { capabilities: result.capabilities }));
+      state = { running: false, result };
+    } catch (e) {
+      if (abort.signal.aborted) {
+        setTests(({ [p.id]: _, ...rest }) => rest);
+        return;
+      }
+      state = { running: false, error: e instanceof Error ? e.message : String(e) };
+    } finally {
+      if (running.current.get(p.id) === abort) running.current.delete(p.id);
+    }
+    setTests((t) => ({ ...t, [p.id]: state }));
+  };
+
+  // A new profile is tested straight away.
   const add = (p: Profile) => {
-    onChange([...profiles, p]);
+    onChange((ps) => [...ps, p]);
     setView({ kind: "edit", id: p.id, isNew: true });
+    void runTest(p);
   };
 
   const duplicate = (p: Profile) => {
@@ -57,14 +102,20 @@ export function ModelsPanel({ settings, profiles, onChange, models, startAdding,
     for (let i = 2; profiles.some((x) => x.name === name); i++) name = `${p.name} (copy ${i})`;
     const copy: Profile = { ...structuredClone(p), id: newProfileId(name, profiles.map((x) => x.id)), name };
     const at = profiles.indexOf(p) + 1;
-    onChange([...profiles.slice(0, at), copy, ...profiles.slice(at)]);
+    onChange((ps) => [...ps.slice(0, at), copy, ...ps.slice(at)]);
     setView({ kind: "edit", id: copy.id, isNew: false });
   };
 
-  const move = (i: number, by: -1 | 1) => {
-    const next = [...profiles];
-    [next[i], next[i + by]] = [next[i + by]!, next[i]!];
-    onChange(next);
+  const move = (i: number, by: -1 | 1) =>
+    onChange((ps) => {
+      const next = [...ps];
+      [next[i], next[i + by]] = [next[i + by]!, next[i]!];
+      return next;
+    });
+
+  const remove = (id: string) => {
+    running.current.get(id)?.abort();
+    onChange((ps) => ps.filter((p) => p.id !== id));
   };
 
   if (view.kind === "pick") {
@@ -76,10 +127,12 @@ export function ModelsPanel({ settings, profiles, onChange, models, startAdding,
         settings={settings}
         profile={editing}
         isNew={view.isNew}
+        test={tests[editing.id]}
+        onTest={() => void runTest(editing)}
         onChange={(patch) => update(editing.id, patch)}
         onDone={() => setView({ kind: "list" })}
         onCancelNew={() => {
-          onChange(profiles.filter((p) => p.id !== editing.id));
+          remove(editing.id);
           setView({ kind: "list" });
         }}
       />
@@ -89,21 +142,21 @@ export function ModelsPanel({ settings, profiles, onChange, models, startAdding,
   return (
     <div>
       <div className="models-head">
-        <h4>Models</h4>
+        <h4>Model profiles</h4>
         <div className="spacer" />
         <button className="btn primary small" onClick={() => setView({ kind: "pick" })}>
-          + Add model
+          + Add model profile
         </button>
       </div>
       <p className="muted small">
-        The models the run picker offers, each with its own settings. Settings left blank use the defaults from Model behavior. To try a model
-        two ways (say, with and without reasoning), duplicate it.
+        A model profile is a model from your providers with its own settings; the run picker offers these. Settings left blank use the
+        defaults from Model behavior. To try a model two ways (say, with and without reasoning), duplicate its profile.
       </p>
       {profiles.length === 0 ? (
         <div className="models-empty">
-          <p>No models yet.</p>
+          <p>No model profiles yet.</p>
           <button className="btn primary" onClick={() => setView({ kind: "pick" })}>
-            + Add a model from your providers
+            + Add a model profile
           </button>
         </div>
       ) : (
@@ -122,6 +175,7 @@ export function ModelsPanel({ settings, profiles, onChange, models, startAdding,
                   </div>
                   <CapabilityChips info={p.info} />
                   <div className="profile-summary muted small">{summary(p, settings)}</div>
+                  {tests[p.id]?.running && <div className="muted small">Testing the model…</div>}
                   {problem && <div className="profile-problem small">⚠ {problem}</div>}
                 </div>
                 <div className="profile-actions">
@@ -137,7 +191,7 @@ export function ModelsPanel({ settings, profiles, onChange, models, startAdding,
                   <button className="btn ghost small" onClick={() => duplicate(p)} title="Another profile of the same model, to try other settings">
                     Duplicate
                   </button>
-                  <button className="icon" title="Remove" onClick={() => onChange(profiles.filter((x) => x.id !== p.id))} aria-label={`Remove ${p.name}`}>
+                  <button className="icon" title="Remove" onClick={() => remove(p.id)} aria-label={`Remove ${p.name}`}>
                     ×
                   </button>
                 </div>
@@ -230,11 +284,11 @@ function PickModel({
     <div>
       <div className="models-head">
         <button className="link" onClick={onCancel}>
-          ← Models
+          ← Model profiles
         </button>
-        <h4>Add a model</h4>
+        <h4>Add a model profile</h4>
       </div>
-      <p className="muted small">Pick a model from your providers. What it can do is looked up when you pick it.</p>
+      <p className="muted small">Pick the model the profile runs. What it can do is looked up when you pick it.</p>
       <input autoFocus placeholder="Search models" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search models" />
       {models === null && <p className="muted">Looking for models…</p>}
       {models !== null && models.length === 0 && <p className="muted">No provider is turned on: turn one on in AI providers (and save).</p>}
@@ -272,6 +326,8 @@ function EditProfile({
   settings,
   profile: p,
   isNew,
+  test: testState,
+  onTest,
   onChange,
   onDone,
   onCancelNew,
@@ -279,57 +335,34 @@ function EditProfile({
   settings: PublicSettings;
   profile: Profile;
   isNew: boolean;
-  onChange(patch: Partial<Profile>): void;
+  test?: TestState;
+  onTest(): void;
+  onChange(patch: Patch): void;
   onDone(): void;
   onCancelNew(): void;
 }) {
   const provider = settings.providers.find((x) => x.id === p.providerId);
-  const [testing, setTesting] = useState(false);
   const [detecting, setDetecting] = useState(false);
-  const [result, setResult] = useState<{ ok: true; r: TestResult } | { ok: false; error: string } | null>(null);
-  const abort = useRef<AbortController | null>(null);
-  useEffect(() => () => abort.current?.abort(), []);
+  const [detectError, setDetectError] = useState<string | null>(null);
+  const testing = !!testState?.running;
 
-  /** New knowledge about the model: kept except where the user set a capability by hand. */
-  const learn = (found: ModelInfo) => {
-    const capabilities = { ...p.info.capabilities };
-    for (const k of CAPABILITIES) {
-      const c = found.capabilities[k];
-      if (c && c.value !== "unknown" && capabilities[k]?.source !== "you") capabilities[k] = c;
-    }
-    const info: ModelInfo = { ...p.info, ...found, capabilities };
-    onChange({ ...prefill(p, p.info, info), info });
-  };
-
-  const setCapability = (k: CapabilityName) => {
-    const value = NEXT[capabilityOf(p.info, k)];
-    const info: ModelInfo = { ...p.info, capabilities: { ...p.info.capabilities, [k]: { value, source: "you" } } };
-    onChange({ ...prefill(p, p.info, info), info });
-  };
+  const setCapability = (k: CapabilityName) =>
+    onChange((cur) => {
+      const value = NEXT[capabilityOf(cur.info, k)];
+      const info: ModelInfo = { ...cur.info, capabilities: { ...cur.info.capabilities, [k]: { value, source: "you" } } };
+      return { ...prefill(cur, cur.info, info), info };
+    });
 
   const detect = async () => {
     setDetecting(true);
+    setDetectError(null);
     try {
-      learn(await api.describeModel(p.providerId, p.model));
+      const found = await api.describeModel(p.providerId, p.model);
+      onChange((cur) => learn(cur, found));
     } catch (e) {
-      setResult({ ok: false, error: e instanceof Error ? e.message : String(e) });
+      setDetectError(e instanceof Error ? e.message : String(e));
     } finally {
       setDetecting(false);
-    }
-  };
-
-  const test = async () => {
-    setTesting(true);
-    setResult(null);
-    abort.current = new AbortController();
-    try {
-      const r = await api.testModel(p.providerId, p.model, abort.current.signal);
-      setResult({ ok: true, r });
-      learn({ capabilities: r.capabilities });
-    } catch (e) {
-      if ((e as Error).name !== "AbortError") setResult({ ok: false, error: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setTesting(false);
     }
   };
 
@@ -342,9 +375,9 @@ function EditProfile({
     <div className="profile-edit">
       <div className="models-head">
         <button className="link" onClick={onDone}>
-          ← Models
+          ← Model profiles
         </button>
-        <h4>{isNew ? "New model" : p.name}</h4>
+        <h4>{isNew ? "New model profile" : p.name}</h4>
       </div>
 
       <label className="field">
@@ -380,32 +413,37 @@ function EditProfile({
         <button className="btn ghost small" onClick={() => void detect()} disabled={detecting || testing}>
           {detecting ? "Asking the server…" : "Ask the server again"}
         </button>
-        {testing ? (
-          <button className="btn ghost small" onClick={() => abort.current?.abort()}>
+        {testState?.running ? (
+          <button className="btn ghost small" onClick={() => testState.abort.abort()}>
             Testing… (stop)
           </button>
         ) : (
           <button
             className="btn ghost small"
-            onClick={() => void test()}
+            onClick={onTest}
             disabled={detecting}
             title="Sends one real request (a login page) to see whether it reasons and whether the server accepts a JSON schema. Uses tokens; may load the model first."
           >
-            Test the model
+            Test the model again
           </button>
         )}
         <span className="muted small">? = unknown. Click a capability to set it yourself.</span>
       </div>
-      {result && (
-        <p className={`provider-check ${result.ok ? "ok" : "bad"}`}>
-          {result.ok ? `✓ ${result.r.summary} (${(result.r.latencyMs / 1000).toFixed(1)} s)` : `✗ ${result.error}`}
+      {testState?.running && (
+        <p className="muted small">Testing the model with one real request (it may have to load first)… What it finds fills in the capabilities and settings.</p>
+      )}
+      {testState && !testState.running && (
+        <p className={`provider-check ${"result" in testState ? "ok" : "bad"}`}>
+          {"result" in testState
+            ? `✓ Tested: ${testState.result.summary} (${(testState.result.latencyMs / 1000).toFixed(1)} s)`
+            : `✗ The test didn't work: ${testState.error}`}
         </p>
       )}
+      {detectError && <p className="provider-check bad">✗ {detectError}</p>}
       {(p.info.contextMax || p.info.contextLoaded) && (
         <p className="muted small">
           Context: {p.info.contextMax ? `up to ${shortTokens(p.info.contextMax)}` : ""}
           {p.info.contextLoaded ? `${p.info.contextMax ? ", " : ""}loaded with ${shortTokens(p.info.contextLoaded)}` : ""}
-          {!ollama && " (set on the server when it loads the model)"}
         </p>
       )}
 
@@ -499,7 +537,7 @@ function EditProfile({
       <div className="modal-actions">
         {isNew && (
           <button className="btn ghost" onClick={onCancelNew}>
-            Don't add it
+            Don't add this profile
           </button>
         )}
         <button className="btn" onClick={onDone} disabled={!p.name.trim()}>

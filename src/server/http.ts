@@ -173,11 +173,27 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       return json(res, 200, await testModel(providerOf(body.providerId), modelOf(body.model), gone.signal));
     }
 
-    // Adds a profile for a provider's model, with what its server reports about it.
+    // Adds a profile for a provider's model, with what its server reports and what a live test
+    // shows (the server's word wins where both say something).
     if (a === "profiles" && !b && method === "POST") {
       const body = (await readJson(req)) as { providerId?: string; model?: string };
-      const info = await describeModel(providerOf(body.providerId), modelOf(body.model));
-      return json(res, 201, settings.addProfile(body.providerId!, body.model!, info));
+      const provider = providerOf(body.providerId);
+      const model = modelOf(body.model);
+      const info = await describeModel(provider, model);
+      const gone = new AbortController();
+      res.on("close", () => {
+        if (!res.writableEnded) gone.abort();
+      });
+      let test: Awaited<ReturnType<typeof testModel>> | undefined;
+      try {
+        test = await testModel(provider, model, gone.signal);
+        for (const [k, c] of Object.entries(test.capabilities) as [keyof typeof info.capabilities, NonNullable<(typeof info.capabilities)["vision"]>][]) {
+          if (!info.capabilities[k] || info.capabilities[k]!.value === "unknown") info.capabilities[k] = c;
+        }
+      } catch {
+        // The profile is still added; what the test would have shown stays unknown.
+      }
+      return json(res, 201, { ...settings.addProfile(provider.id, model, info), test: test?.summary ?? null });
     }
 
     if (a === "providers" && b === "check" && method === "POST") {

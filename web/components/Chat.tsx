@@ -63,7 +63,7 @@ interface Props {
   activeRun: RunMeta | null;
   onRefreshModels(): void;
   onOpenSettings(): void;
-  /** Opens Settings → Models on "Add model". */
+  /** Opens Settings → Model profiles on "Add model profile". */
   onAddModel(): void;
   onSettingsChanged(s: PublicSettings): void;
   onRun(profileId: string, opts: RunOptions): Promise<RunMeta | null>;
@@ -165,7 +165,7 @@ export function Chat(props: Props) {
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [events, thinking, activity]);
 
-  // The model profiles from Settings → Models; fall back to the first one when the saved one is gone.
+  // The model profiles from Settings → Model profiles; fall back to the first one when the saved one is gone.
   const options = useMemo(() => profileGroups(models, settings), [models, settings]);
   useEffect(() => {
     if (!settings.profiles.some((p) => p.id === choice)) setChoice(firstRunnable(options));
@@ -292,7 +292,7 @@ export function Chat(props: Props) {
             aria-label="Model"
             title={picked?.problem}
           >
-            {options.length === 0 && <option value="">No models yet</option>}
+            {options.length === 0 && <option value="">No model profiles yet</option>}
             {options.map((g) => (
               <optgroup key={g.group} label={g.group}>
                 {g.items.map((i) => (
@@ -302,7 +302,7 @@ export function Chat(props: Props) {
                 ))}
               </optgroup>
             ))}
-            <option value={ADD_MODEL}>+ Add model…</option>
+            <option value={ADD_MODEL}>+ Add model profile…</option>
             <option value={ADD_LINK}>+ Add an API link (LM Studio…)</option>
           </select>
           <button className="icon" title="Look for models again" onClick={props.onRefreshModels}>

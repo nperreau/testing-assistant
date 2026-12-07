@@ -177,7 +177,7 @@ export class SettingsStore {
     }
     const profileIds = new Set<string>();
     for (const p of s.profiles) {
-      if (profileIds.has(p.id)) throw new Error(`two models have the id "${p.id}"`);
+      if (profileIds.has(p.id)) throw new Error(`two model profiles have the id "${p.id}"`);
       profileIds.add(p.id);
     }
     for (const [id, key] of Object.entries(apiKeys)) {
@@ -403,7 +403,7 @@ export interface ResolvedProfile {
 
 export function findProfile(settings: Settings, id: string): Profile {
   const p = settings.profiles.find((x) => x.id === id);
-  if (!p) throw new UnknownProfile(`there is no model "${id}" in the settings (was it removed?)`);
+  if (!p) throw new UnknownProfile(`there is no model profile "${id}" in the settings (was it removed?)`);
   return p;
 }
 
@@ -448,8 +448,8 @@ export function modelFor(
   const profile = findProfile(settings, choice.profileId);
   if (profile.providerId === "scripted") return { model: withId(new ScriptedModel(profile.model), profile.name), resolved: resolveProfile(profile, settings) };
   const p = settings.providers.find((x) => x.id === profile.providerId);
-  if (!p) throw new UnknownProfile(`the model "${profile.name}" uses a provider that was removed`);
-  if (!p.enabled) throw new UnknownProfile(`the model "${profile.name}" uses ${p.name}, which is turned off in the settings`);
+  if (!p) throw new UnknownProfile(`the model profile "${profile.name}" uses a provider that was removed`);
+  if (!p.enabled) throw new UnknownProfile(`the model profile "${profile.name}" uses ${p.name}, which is turned off in the settings`);
   const r = resolveProfile(profile, settings);
   const sel = override({
     provider: p.kind === "ollama" ? "ollama" : "openai-compatible",
