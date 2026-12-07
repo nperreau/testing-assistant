@@ -22,7 +22,11 @@ export function overlayScript(): string {
   return `(${PAGE_SCRIPT})(${targetForElementSource}, ${JSON.stringify(cfg)});`;
 }
 
-type Message = { type: "choices"; ref: string } | { type: "refresh" } | { type: "answer"; decision: Decision };
+type Message =
+  | { type: "choices"; ref: string }
+  | { type: "refresh" }
+  | { type: "remove"; index: number }
+  | { type: "answer"; decision: Decision };
 
 interface Active {
   page: Page;
@@ -92,6 +96,13 @@ export class OverlayChannel implements CaptureChannel {
       case "refresh":
         await a.tools.refresh();
         return true;
+      case "remove": {
+        const now = a.tools.remove(msg.index);
+        if (!now) return null;
+        // A page loaded later in this turn shows the list as it is now.
+        a.turn = { ...a.turn, done: now.done, lastRecorded: now.lastRecorded };
+        return now;
+      }
       case "answer":
         a.resolve(msg.decision);
         return true;

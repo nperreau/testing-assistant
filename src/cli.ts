@@ -130,6 +130,9 @@ function render(e: ExploreEvent) {
       console.log(`     ✓ ${e.summary}${e.fragile ? "   (fragile)" : ""}${arrow}`);
       break;
     }
+    case "action-removed":
+      console.log(`     ✕ removed: ${e.summary}`);
+      break;
     case "rejected":
       console.log(`     ↺ ${e.message.split("\n")[0]}`);
       break;

@@ -227,6 +227,84 @@ describe("capture overlay", () => {
     expect(outside.every(Boolean)).toBe(true);
   });
 
+  test("recorded actions can be removed from the step; later ones keep ids of their own", async () => {
+    const shown = (page: Page) => state(page).then((s) => s.text);
+    const removeAt = async (page: Page, index: number) => {
+      await clickOverlay(page, `[data-act="remove"][data-index="${index}"]`);
+      await page.waitForFunction(
+        () => (window as unknown as { __explorerOverlay: { state(): OverlayState } }).__explorerOverlay.state().message.startsWith("Removed"),
+        null,
+        { timeout: 5000 },
+      );
+    };
+    const r = await run(join(CASES, "login.yaml"), {
+      s1: [goTo("/login"), done],
+      s2: [
+        async (page) => {
+          // A wrong value first: removed below.
+          await pick(page, page.getByLabel("Email"));
+          await retype(page, "wrong@example.com");
+          await page.keyboard.press("Enter");
+        },
+        async (page) => {
+          await pick(page, page.getByLabel("Email"));
+          await retype(page, "{{EMAIL}}");
+          await page.keyboard.press("Enter");
+        },
+        async (page, turn) => {
+          expect(turn.done).toHaveLength(2);
+          expect(turn.done[0]).toContain("wrong@example.com");
+          await removeAt(page, 0);
+          // The list (before the note that says what was removed) has only the right value left.
+          const list = (await shown(page)).split("Removed “")[0]!;
+          expect(list).not.toContain("wrong@example.com");
+          expect(list).toContain("{{EMAIL}}");
+          expect(list).not.toContain("2.");
+          // Removing doesn't answer: the turn goes on.
+          expect((await state(page)).sent).toBe(false);
+          await pick(page, page.getByLabel("Password"));
+          await clickOverlay(page, '[data-var="PASSWORD"]');
+          await clickOverlay(page, '[data-act="ok"]');
+        },
+        async (page, turn) => {
+          // The next turn starts from the list as it is now.
+          expect(turn.done).toHaveLength(2);
+          expect(turn.done.join("\n")).not.toContain("wrong@example.com");
+          await pick(page, page.getByRole("button", { name: "Sign in" }));
+          await page.keyboard.press("Enter");
+        },
+        done,
+      ],
+      s3: [
+        async (page) => {
+          await pick(page, page.getByRole("heading", { name: "Welcome" }));
+          await page.keyboard.press("Enter");
+        },
+        async (page, turn) => {
+          // Removing the only action: back to nothing recorded.
+          expect(turn.lastRecorded).toBeDefined();
+          await removeAt(page, 0);
+          expect(await shown(page)).toContain("Nothing recorded in this step yet");
+          await pick(page, page.getByRole("heading", { name: "Welcome" }));
+          await clickOverlay(page, '[data-choice="1"]');
+          await clickOverlay(page, '[data-act="ok"]');
+        },
+        done,
+      ],
+    });
+    expect(r.trace.status).toBe("complete");
+    expect(r.trace.replay).toEqual({ passed: true });
+    const [, s2, s3] = r.trace.steps;
+    expect(s2!.actions.map((a) => a.type)).toEqual(["fill", "fill", "click"]);
+    expect(s2!.actions.map((a) => a.id)).toEqual(["s2.a2", "s2.a3", "s2.a4"]);
+    expect(s2!.actions[0]).toMatchObject({ value: "{{EMAIL}}" });
+    expect(s3!.actions.map((a) => a.id)).toEqual(["s3.a2"]);
+    expect(s3!.actions[0]).toMatchObject({ type: "assert", kind: "visible" });
+    const removed = r.events.filter((e) => e.type === "action-removed");
+    expect(removed.map((e) => e.actionId)).toEqual(["s2.a1", "s3.a1"]);
+    expect(r.stats.actions).toBe(5);
+  });
+
   test("preferences: a select, a custom dropdown, a checkbox, a status; the page is held back meanwhile", async () => {
     const r = await run(join(SUITE, "preferences.yaml"), {
       s1: [goTo("/preferences"), done],

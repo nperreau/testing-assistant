@@ -48,6 +48,12 @@ export interface DeciderHooks {
   modelCall(usage: TokenUsage | undefined): void;
   /** A new snapshot of the page, taken and redacted the way the explorer takes them (the page changed meanwhile). */
   snapshot(): Promise<Snapshot>;
+  /**
+   * Takes the step's recorded action at `index` (0-based, as in `Situation.actions`) out of the
+   * test. The page keeps its effect. Returns what the step has recorded now, or undefined when
+   * there is no such action.
+   */
+  removeAction(index: number): { done: string[]; actions: TraceAction[] } | undefined;
 }
 
 export interface Decided {

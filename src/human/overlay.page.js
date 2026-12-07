@@ -36,6 +36,8 @@
   let pointer = null; // last pointer position { x, y }
   let barAtBottom = true; // the top of a page usually holds what gets picked (headings, navigation)
   let vfocus = null; // the popup part that looks focused ("ok", "cancel", "choice:1", "checked"), the real focus staying in the page
+  let removing = false; // a recorded action is being removed: the list is about to change
+  let listScroll = null; // where the recorded list was scrolled, to keep it there after a removal
 
   // ---------- DOM ----------
   const host = document.createElement("explorer-capture");
@@ -53,8 +55,12 @@
     .bar .step b { color: #9cdcfe; }
     .bar .last { color: #b5bcc4; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bar .done { list-style: none; margin: 4px 0 0; padding: 0; max-height: 8.6em; overflow-y: auto; color: #b5bcc4; font-size: 12px; }
-    .bar .done li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .done li { display: flex; align-items: baseline; gap: 4px; }
+    .bar .done .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bar .done li:last-child { color: #f0f3f6; }
+    .bar .done button.rm { flex: none; padding: 0 6px; font-size: 11px; line-height: 16px; background: transparent; border-color: transparent; color: #8b949e; }
+    .bar .done li:hover button.rm { border-color: #484f58; color: #f0f3f6; }
+    .bar .done button.rm:hover { background: #5a1e1e; border-color: #ff8a80; }
     .bar .done .n { display: inline-block; min-width: 22px; color: #8b949e; }
     .bar .warn { color: #ffcc66; }
     .bar .error { color: #ff8a80; margin-top: 4px; }
@@ -188,12 +194,17 @@
             turn.done.map((d, i) =>
               h(
                 "li",
-                { title: d },
+                {},
                 h("span", { class: "n" }, `${i + 1}.`),
-                d,
-                i === turn.done.length - 1 && turn.lastRecorded && turn.lastRecorded.fragile
-                  ? h("span", { class: "warn" }, "  ⚠ fragile locator: pick a more specific element if you can")
-                  : null,
+                h(
+                  "span",
+                  { class: "what", title: d },
+                  d,
+                  i === turn.done.length - 1 && turn.lastRecorded && turn.lastRecorded.fragile
+                    ? h("span", { class: "warn" }, "  ⚠ fragile locator: pick a more specific element if you can")
+                    : null,
+                ),
+                sent ? null : h("button", { class: "rm", "data-act": "remove", "data-index": String(i), title: "Remove this action from the test", "aria-label": `Remove action ${i + 1}` }, "✕"),
               ),
             ),
           )
@@ -201,9 +212,10 @@
       turn.lastError ? h("div", { class: "error" }, turn.lastError) : null,
       message ? h("div", { class: "note" }, message) : null,
     );
-    // A long step scrolls its list: keep the latest action in sight.
+    // A long step scrolls its list: keep the latest action in sight (or, after a removal, where it was).
     const list = bar.querySelector(".done");
-    if (list) list.scrollTop = list.scrollHeight;
+    if (list) list.scrollTop = listScroll ?? list.scrollHeight;
+    listScroll = null;
     if (sent) {
       fill(bar, h("div", { class: "hint" }, "Recording…"));
       return;
@@ -427,6 +439,27 @@
     draw();
   };
 
+  /** Takes recorded action `index` out of the step. The page keeps what it did. */
+  const removeAction = async (index) => {
+    if (removing || !turn || !turn.done[index]) return;
+    removing = true;
+    const what = turn.done[index];
+    const list = bar.querySelector(".done");
+    try {
+      const now = await send({ type: "remove", index });
+      if (!turn || sent) return;
+      if (now) {
+        turn.done = now.done;
+        turn.lastRecorded = now.lastRecorded;
+        message = `Removed “${what}” from the test. The page still shows what it did.`;
+      } else message = "That action couldn't be removed.";
+      listScroll = list ? list.scrollTop : null;
+      drawBar();
+    } finally {
+      removing = false;
+    }
+  };
+
   const startPrompt = (act) => {
     const path = location.pathname + location.search;
     const prompts = {
@@ -487,7 +520,8 @@
       markFocus();
       return;
     }
-    if (act === "done") answer({ action: "done" });
+    if (act === "remove") removeAction(Number(attr("data-index")));
+    else if (act === "done") answer({ action: "done" });
     else if (act === "goto" || act === "press" || act === "url" || act === "fail") startPrompt(act);
     else if (act === "prompt-ok") confirmPrompt();
     else if (act === "prompt-cancel" || act === "cancel") cancel();

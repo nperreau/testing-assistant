@@ -99,6 +99,8 @@ export type ExploreEvent =
       trace: TraceAction;
     }
   | { type: "rejected"; stepId: string; message: string; attempted?: string; reason?: string; decision: number }
+  /** A recorded action was taken out of the test (a person removed it while recording). The page keeps its effect. */
+  | { type: "action-removed"; stepId: string; actionId: string; summary: string }
   | { type: "step-finished"; stepId: string; status: Step["status"]; failure?: string; screenshot?: string }
   /** Step-by-step runs: waiting for the go-ahead before the next step. */
   | { type: "paused"; afterStepId: string; next: { stepId: string; text: string } }
@@ -293,15 +295,19 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       let failuresInARow = 0;
       let last: { key: string; effect: boolean } | undefined;
       let finished = false;
+      /** Actions made in this step, removed ones included: ids stay unique (screenshots are named after them). */
+      let made = 0;
+      /** Turns allowed: a removed action gives its turn back. */
+      let limit = maxActions;
 
-      for (let turn = 1; turn <= maxActions + 1 && !finished; turn++) {
+      for (let turn = 1; turn <= limit + 1 && !finished; turn++) {
         if (opts.signal?.aborted) {
           step.status = "failed";
           step.failure = "stopped by the user";
           stopped = true;
           break;
         }
-        if (turn > maxActions) {
+        if (turn > limit) {
           step.status = "failed";
           step.failure = `no "done" after ${maxActions} actions${lastError ? `; last error: ${lastError}` : ""}`;
           break;
@@ -350,6 +356,18 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           log: (entry) => log.write({ ts: new Date().toISOString(), runId, stepId: step.id, turn, ...entry }),
           modelCall,
           snapshot: () => takeSnapshot(page, redactor),
+          removeAction: (index) => {
+            const [removed] = step.actions.splice(index, 1);
+            if (!removed) return undefined;
+            const [summary] = done.splice(index, 1);
+            stats.actions--;
+            if ("target" in removed && removed.target?.fragile) stats.fragileLocators--;
+            // "You just did exactly this" was about the removed action: doing it again is fine.
+            last = undefined;
+            limit++;
+            emit({ type: "action-removed", stepId: step.id, actionId: removed.id, summary: summary ?? summarize(removed) });
+            return { done: [...done], actions: [...step.actions] };
+          },
         };
         let decision;
         /** The snapshot the decision's refs belong to. */
@@ -414,7 +432,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             throw new HarnessError(`you already tried ${attempted} for this step and it didn't work; do something different, or reply "fail" if the step can't be done`);
           }
           if ("ref" in decision && decision.ref) activity("acting", "Finding the element…");
-          const action = await toTraceAction(page, ctx, decidedOn, decision, `${step.id}.a${step.actions.length + 1}`, test, redactor, {
+          const action = await toTraceAction(page, ctx, decidedOn, decision, `${step.id}.a${made + 1}`, test, redactor, {
             testIdAttribute: opts.testIdAttribute ?? "data-testid",
           }).catch((e: unknown) => {
             throw e instanceof RefError || e instanceof LocatorError ? new HarnessError(e.message) : e;
@@ -450,6 +468,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           }
 
           step.actions.push(action);
+          made++;
           stats.actions++;
           const fragile = "target" in action && !!action.target?.fragile;
           if (fragile) stats.fragileLocators++;

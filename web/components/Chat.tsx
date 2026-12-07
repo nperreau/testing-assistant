@@ -610,6 +610,8 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
   };
   const steps = new Map<string, string>();
   const actions: ActionEvent[] = [];
+  /** Actions the person took out of the test while recording: shown struck through, left out of the summary. */
+  const removed = new Set(events.flatMap((e) => (e.type === "action-removed" ? [e.actionId] : [])));
   const last = events.at(-1);
 
   events.forEach((e, i) => {
@@ -683,15 +685,17 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
         break;
       }
       case "action": {
-        actions.push(e);
+        const gone = removed.has(e.actionId);
+        if (!gone) actions.push(e);
         const view = shots.get(i);
         const a = e.trace;
         const target = "target" in a ? a.target : undefined;
         out.push(
-          <div key={i} className="bubble assistant action">
+          <div key={i} className={`bubble assistant action${gone ? " removed" : ""}`}>
             <div className="action-main">
               <div className="action-text">
                 <span className={`verb ${a.type}`}>{a.type}</span> {describeAction(a)}
+                {gone && <span className="chip" title="Removed from the test while recording">removed</span>}
               </div>
               {target && (
                 <code className="locator">
@@ -729,6 +733,16 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
         );
         break;
       }
+      case "action-removed":
+        out.push(
+          <div key={i} className="note muted">
+            <span>✕</span>
+            <div>
+              Removed from the test: <code>{e.summary}</code>
+            </div>
+          </div>,
+        );
+        break;
       case "rejected":
         out.push(
           <div key={i} className="note retry">

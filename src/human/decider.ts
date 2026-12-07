@@ -11,6 +11,7 @@ import { z } from "zod";
 import { DecisionSchema, type Decision } from "../agent/actions.schema.ts";
 import { DecideError, type Decided, type Decider, type DeciderHooks, type Situation } from "../agent/decider.ts";
 import type { Snapshot } from "../browser/snapshot.ts";
+import type { TraceAction } from "../trace/trace.schema.ts";
 import { choicesFor, type ElementChoices } from "./choices.ts";
 import { tagRefs } from "./tags.ts";
 
@@ -44,6 +45,11 @@ export interface CaptureTools {
   choices(ref: string): ElementChoices | undefined;
   /** The page changed (a menu opened, new content came in): see it again and mark its elements. */
   refresh(): Promise<void>;
+  /**
+   * Takes the action at `index` (0-based, in `HumanTurn.done`) out of the step's recording. Returns
+   * the turn's recorded list as it is now, or undefined when there is no such action.
+   */
+  remove(index: number): Pick<HumanTurn, "done" | "lastRecorded"> | undefined;
 }
 
 export interface CaptureChannel {
@@ -77,6 +83,9 @@ export class HumanDecider implements Decider {
     let snap: Snapshot = s.snapshot;
     let refreshed = false;
     await tagRefs(s.page, snap);
+    const st = s.state;
+    // What the step has recorded: the person may remove some of it while deciding.
+    let recorded = recordedOf(st.done, s.actions);
 
     const tools: CaptureTools = {
       page: s.page,
@@ -89,17 +98,17 @@ export class HumanDecider implements Decider {
         refreshed = true;
         await tagRefs(s.page, snap);
       },
+      remove: (index) => {
+        const now = hooks.removeAction(index);
+        if (!now) return undefined;
+        recorded = recordedOf(now.done, now.actions);
+        return recorded;
+      },
     };
 
     hooks.activity("waiting", "Waiting for you in the browser window…");
-    const st = s.state;
     let problem = st.lastError;
     const max = this.opts.maxInvalidAnswers ?? 20;
-    const last = s.actions.at(-1);
-    const lastRecorded =
-      last && st.done.length
-        ? { summary: st.done.at(-1)!, fragile: "target" in last && !!last.target?.fragile }
-        : undefined;
     for (let invalid = 0; ; invalid++) {
       if (invalid >= max) throw new DecideError(`${max} unusable answers in a row from the capture: ${problem}`);
       const turn: HumanTurn = {
@@ -109,8 +118,7 @@ export class HumanDecider implements Decider {
         stepCount: st.allSteps?.length ?? 1,
         turn: s.turn,
         url: snap.url,
-        done: st.done,
-        ...(lastRecorded ? { lastRecorded } : {}),
+        ...recorded,
         failed: st.failed ?? [],
         ...(problem ? { lastError: problem } : {}),
         variables: st.variables,
@@ -131,6 +139,14 @@ export class HumanDecider implements Decider {
       return refreshed ? { decision, snapshot: snap } : { decision };
     }
   }
+}
+
+/** The turn's view of what the step has recorded: one line each, and the last one as recorded. */
+function recordedOf(done: string[], actions: readonly TraceAction[]): Pick<HumanTurn, "done" | "lastRecorded"> {
+  const last = actions.at(-1);
+  return last && done.length
+    ? { done, lastRecorded: { summary: done.at(-1)!, fragile: "target" in last && !!last.target?.fragile } }
+    : { done };
 }
 
 /** Rejects as soon as `signal` aborts, whatever the promise does. */
