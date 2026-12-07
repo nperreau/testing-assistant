@@ -144,7 +144,12 @@
     Object.assign(box.style, { display: "block", left: `${r.left - 2}px`, top: `${r.top - 2}px`, width: `${r.width + 4}px`, height: `${r.height + 4}px` });
     box.classList.toggle("picked", !!picked);
     tag.textContent = picked && picked.info ? `${picked.info.role}${picked.info.name ? ` “${picked.info.name}”` : ""}` : t.role;
-    Object.assign(tag.style, { display: "block", left: `${Math.max(0, r.left)}px`, top: `${r.top >= 22 ? r.top - 22 : r.bottom + 4}px` });
+    // Hovering: the tag goes under the element, so it doesn't hide the label above a field.
+    // Picked: above it, as the popup opens under it.
+    const fitsBelow = r.bottom + 26 < innerHeight;
+    const fitsAbove = r.top >= 22;
+    const above = picked ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove;
+    Object.assign(tag.style, { display: "block", left: `${Math.max(0, r.left)}px`, top: `${above ? r.top - 22 : r.bottom + 4}px` });
     if (picked && popup.style.display === "block") placePopup(r);
   };
 

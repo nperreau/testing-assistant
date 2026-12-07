@@ -33,7 +33,16 @@ export const TOOL_VERSION = "0.1.0";
 const PLAYWRIGHT_VERSION = (createRequire(import.meta.url)("playwright/package.json") as { version: string }).version;
 
 export type ExploreEvent =
-  | { type: "run-started"; runId: string; name: string; model: string; browser: string; logPath: string }
+  | {
+      type: "run-started";
+      runId: string;
+      name: string;
+      model: string;
+      /** Who picks the actions (absent in runs from before deciders: the AI). */
+      decider?: "ai" | "human";
+      browser: string;
+      logPath: string;
+    }
   | { type: "warning"; message: string }
   /** The run's browser is being downloaded first (Playwright's Chromium, Firefox or WebKit). */
   | { type: "browser-install"; browser: string; title?: string; percent: number; total?: string; status: "running" | "done" | "failed" }
@@ -249,7 +258,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     steps: test.steps.map((s) => ({ id: s.id, text: s.text, status: "not-run", actions: [] })),
   };
 
-  emit({ type: "run-started", runId, name: test.file.name, model: decider.id, browser: description, logPath });
+  emit({ type: "run-started", runId, name: test.file.name, model: decider.id, decider: decider.kind, browser: description, logPath });
 
   try {
     activity("setup", test.useStatePath || test.file.setup?.length ? "Setting up the test…" : "Opening a new page…");

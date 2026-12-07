@@ -21,7 +21,7 @@ import { LlmDecisionModel } from "../llm/decide.ts";
 import { EndpointError } from "../llm/endpoint.ts";
 import { ModelError } from "../llm/types.ts";
 import { TestFileError } from "../testfile.ts";
-import { Busy, type RunManager } from "./runs.ts";
+import { Busy, type RunChoice, type RunManager } from "./runs.ts";
 import { ConnectError, connectLink, listModels, modelFor, ProviderSchema, SQUASH_SECRET_ENV, UnknownProfile, type ModelChoice, type SettingsStore } from "./settings.ts";
 import { CapabilityCache, checkModel } from "./capabilities.ts";
 import { checkConnection, normalizeSquashUrl, parseTestCaseRefs, SquashClient, SquashError } from "../squash/client.ts";
@@ -261,8 +261,17 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       if (b && c === "runs") {
         if (!d && method === "GET") return json(res, 200, ws.runs(b));
         if (!d && method === "POST") {
-          const body = (await readJson(req)) as { profileId?: string; providerId?: string; model?: string; headed?: boolean; stepByStep?: boolean };
-          return json(res, 201, runs.start(b, choiceOf(body), !!body.headed, !!body.stepByStep));
+          const body = (await readJson(req)) as {
+            decider?: string;
+            profileId?: string;
+            providerId?: string;
+            model?: string;
+            headed?: boolean;
+            stepByStep?: boolean;
+          };
+          // `decider: "human"`: the person picks in the browser; otherwise a model profile does.
+          const choice: RunChoice = body.decider === "human" ? { decider: "human" } : choiceOf(body);
+          return json(res, 201, runs.start(b, choice, !!body.headed, !!body.stepByStep));
         }
         if (d && e === "stop" && method === "POST") return json(res, 200, { stopped: runs.stop(d) });
         if (d && e === "continue" && method === "POST") {

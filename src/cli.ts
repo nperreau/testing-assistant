@@ -5,9 +5,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { AiDecider } from "./agent/ai-decider.ts";
+import type { Decider } from "./agent/decider.ts";
 import { explore, type ExploreEvent, type ExploreResult } from "./agent/explore.ts";
 import { launchBrowser } from "./browser/launch.ts";
 import { SetupError } from "./browser/perform.ts";
+import { HumanDecider } from "./human/decider.ts";
+import { OverlayChannel } from "./human/overlay.ts";
 import { ConfigError, createModel, loadConfig, PROVIDERS, type ModelSelection } from "./config.ts";
 import { ProviderError } from "./llm/backends/openai-compatible.ts";
 import { LlmDecisionModel } from "./llm/decide.ts";
@@ -24,6 +27,8 @@ import { mkdirSync, readdirSync } from "node:fs";
 const USAGE = `Usage:
   explorer explore <test.yaml> <model> [--headed] [--out trace.json]
                    [--on-step-failure stop|continue] [--base-url URL] [--channel chrome|msedge|firefox|webkit]
+  explorer explore <test.yaml> --decider human [--out trace.json] [...]
+                   record it yourself: pick each action in the browser window (no model)
   explorer replay  <trace.json> [--headed] [--base-url URL] [--channel chrome|msedge|firefox|webkit]
   explorer probe   <model>
   explorer bench   [--mode e2e|decisions] <models> [--cases a,b] [--runs N] [--prompts v1,v2]
@@ -109,7 +114,7 @@ function installLine(st: { browser: string; title?: string; percent: number; tot
 function render(e: ExploreEvent) {
   switch (e.type) {
     case "run-started":
-      console.log(`${e.name} — model ${e.model} — ${e.browser}`);
+      console.log(`${e.name} — ${e.decider === "human" ? "you pick in the browser window" : `model ${e.model}`} — ${e.browser}`);
       break;
     case "warning":
       warn(e.message);
@@ -142,7 +147,7 @@ function render(e: ExploreEvent) {
       break;
     case "activity":
       // The rest is quick, or shows in the lines above; a model loading can take a while.
-      if (e.phase === "waking") console.log(`     … ${e.label}`);
+      if (e.phase === "waking" || e.phase === "waiting") console.log(`     … ${e.label}`);
       break;
     case "run-finished":
       break;
@@ -155,6 +160,7 @@ async function cmdExplore(args: string[]) {
     allowPositionals: true,
     options: {
       ...MODEL_OPTIONS,
+      decider: { type: "string" },
       headed: { type: "boolean", default: false },
       out: { type: "string" },
       "on-step-failure": { type: "string" },
@@ -168,15 +174,24 @@ async function cmdExplore(args: string[]) {
   const config = loadConfig();
   const onStepFailure = o["on-step-failure"] ? OnStepFailure.parse(o["on-step-failure"]) : undefined;
   const test = loadTest(testPath, { baseURL: o["base-url"], onStepFailure });
-  const model = createModel(modelSelection(o), config, { onWarning: warn });
+  if (o.decider !== undefined && o.decider !== "ai" && o.decider !== "human") throw new UsageError("--decider must be ai or human");
+  const human = o.decider === "human";
+  let decider: Decider;
+  if (human) {
+    decider = new HumanDecider(new OverlayChannel());
+  } else {
+    const model = createModel(modelSelection(o), config, { onWarning: warn });
+    decider = new AiDecider(model, {
+      promptVariant: config.promptVariant,
+      requireReason: model.requireReason ?? config.requireReason,
+    });
+  }
 
   const result = await explore({
     test,
-    decider: new AiDecider(model, {
-      promptVariant: config.promptVariant,
-      requireReason: model.requireReason ?? config.requireReason,
-    }),
-    headed: o.headed,
+    decider,
+    // A person picks in the browser window: it has to be visible.
+    headed: human || o.headed,
     channel: o.channel ?? config.browser.channel,
     maxSnapshotTokens: config.maxSnapshotTokens,
     maxActionsPerStep: config.maxActionsPerStep,
@@ -189,10 +204,12 @@ async function cmdExplore(args: string[]) {
   const out = o.out ?? join(test.dir, `${basename(test.path, extname(test.path))}.trace.json`);
   writeFileSync(out, JSON.stringify(TraceSchema.parse(result.trace), null, 2) + "\n");
   const s = result.stats;
+  const model = human ? "" : `${s.modelCalls} model calls, `;
+  const tokens = human ? "" : `${tokenSummary(s)}, `;
   console.log(
     ` Wrote ${out}${result.trace.status === "incomplete" ? " (incomplete)" : ""}   ` +
-      `(${s.actions} actions, ${s.fragileLocators} fragile locators, ${s.modelCalls} model calls, ` +
-      `${s.rejections} rejected, ${tokenSummary(s)}, ${(s.durationMs / 1000).toFixed(1)} s)`,
+      `(${s.actions} actions, ${s.fragileLocators} fragile locators, ${model}` +
+      `${s.rejections} rejected, ${tokens}${(s.durationMs / 1000).toFixed(1)} s)`,
   );
   console.log(` Decision log: ${result.logPath}`);
   return result.trace.status === "complete" ? 0 : 1;

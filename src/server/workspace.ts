@@ -98,6 +98,8 @@ export interface RunMeta {
   profile?: ResolvedProfile;
   /** Paused after each step for the user to continue. */
   stepByStep?: true;
+  /** A person picked the actions in the browser (absent: the AI did). */
+  decider?: "human";
 }
 
 export class Workspace {

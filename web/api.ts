@@ -35,6 +35,9 @@ export type SquashImported = {
   settings: PublicSettings;
 };
 
+/** Who decides the run's actions: a model profile, or the person, in the browser. */
+export type RunChoice = { profileId: string } | { decider: "human" };
+
 export interface RunOptions {
   headed: boolean;
   /** Pause after each step until Continue is pressed. */
@@ -113,8 +116,8 @@ export const api = {
   duplicateTest: (id: string) => call<{ id: string }>("POST", `tests/${t(id)}/duplicate`),
 
   runs: (testId: string) => call<RunMeta[]>("GET", `tests/${t(testId)}/runs`),
-  startRun: (testId: string, profileId: string, opts: RunOptions) =>
-    call<RunMeta>("POST", `tests/${t(testId)}/runs`, { profileId, ...opts }),
+  startRun: (testId: string, choice: RunChoice, opts: RunOptions) =>
+    call<RunMeta>("POST", `tests/${t(testId)}/runs`, { ...choice, ...opts }),
   stopRun: (testId: string, runId: string) => call<{ stopped: boolean }>("POST", `tests/${t(testId)}/runs/${t(runId)}/stop`),
   /** Lets a paused step-by-step run go on; `toEnd` stops the pausing. */
   continueRun: (testId: string, runId: string, toEnd = false) =>

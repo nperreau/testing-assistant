@@ -45,6 +45,8 @@ export class OverlayChannel implements CaptureChannel {
   async ask(turn: HumanTurn, tools: CaptureTools, signal?: AbortSignal): Promise<Decision> {
     const { page } = tools;
     await this.install(page);
+    // The window is likely behind the app the run was started from: it's where the person works now.
+    await page.bringToFront().catch(() => {});
     try {
       return await new Promise<Decision>((resolve, reject) => {
         if (signal?.aborted) return reject(signal.reason ?? new Error("aborted"));

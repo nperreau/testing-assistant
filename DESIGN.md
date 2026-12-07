@@ -300,6 +300,16 @@ if every step passed:
 
 **`onStepFailure`** (test setting, default `stop`): `stop` ends the run and writes the trace so far; `continue` moves on to the next step. A failed step keeps the actions it did manage, its failure reason (the model's `fail` reason, or the last harness error), and `status: "failed"`. Any failure marks the whole trace `incomplete`; an incomplete trace is not replayed and can't be compiled.
 
+### Who decides: a model or a person
+
+`model.decide` above is one implementation of a **decider** (`src/agent/decider.ts`): it gets the situation (step, snapshot, the actions done so far, the last error) and returns a `Decision` on a snapshot ref. Everything after it is shared: harness rules, ref → verified locator (§8), perform, settle, verify, trace, replay. So a recorded run and an explored run make the same trace and pass through the same checks.
+
+- **`AiDecider`** (`src/agent/ai-decider.ts`) wraps a `DecisionModel`: prompt, call, parse, log.
+- **`HumanDecider`** (`src/human/`) asks a person through a `CaptureChannel`. Before each turn it tags every snapshot ref on its element (a JS property holding ref, snapshot generation and role), so whatever the person points at maps back to a ref: the enclosing control (a span in a button → the button), a label → its control, otherwise the nearest tagged ancestor. Answers are checked like a model's (schema, ref exists); a rejected one comes back as "last error" on the next turn.
+- **`OverlayChannel`** draws the capture UI in the page itself, in a closed shadow root that is only there during the person's turn (actions, locator checks and screenshots never see it). Hover highlights an element, a click picks it and opens a popup with actions for its role, the likely one first: a field → type text, a link → click / go to its address, a check box → check or uncheck, a select → choose an option, text → check the text. The bar shows the step, and has buttons for "step done", "go to a URL", "press a key", "check the URL", "can't do this step". Page clicks and keys are held back while it's the person's turn.
+
+A run picks its decider: in the UI, "Me, in the browser" in the model list (the browser is always shown); in the CLI, `--decider human`. The trace says `meta.decider: "human"`. Later, the same seam lets an AI run hand one turn to a person when it is lost.
+
 ### Harness rules (checked before acting)
 
 - `ref` exists in the current snapshot and is not inside an iframe; `fill`/`select`/`check` need an input-like role, `assert` may target any node.
@@ -529,6 +539,7 @@ Outputs: `tests/<name>.trace.json` (the result) and `runs/<id>/decisions.jsonl` 
 
 ```
 explore <test.yaml> --model qwen-7b [--headed] [--out trace.json] [--on-step-failure stop|continue]
+explore <test.yaml> --decider human               # you pick each action in the browser window
 replay  <trace.json> [--headed]
 probe   --model qwen-7b                          # which JSON strategy works on this endpoint
 bench   [--mode e2e|decisions] --models qwen-7b,reference | --provider ollama --model qwen2.5:7b,mistral
@@ -560,6 +571,7 @@ bench record                                     # re-record decision points wit
 | Data-changing tests   | `setup` HTTP requests before exploring and before the replay (added during M1) | §2 |
 | Ollama                | Native `/api/chat` with `num_ctx`, not its OpenAI-compatible endpoint (truncates to 2048 tokens) | §4 |
 | Benchmark scoring     | By targeted element (`data-bench-id`), exact action match per step; reference model must score 100% | §11 |
+| Human capture         | A decider behind the same seam as the model; picks in the live browser through an in-page overlay, chosen per run | §7 |
 
 ## 15. Open questions
 

@@ -4,6 +4,7 @@ import {
   type DecisionLogEntry,
   type ProviderModels,
   type PublicSettings,
+  type RunChoice,
   type RunMeta,
   type RunOptions,
   type Trace,
@@ -66,13 +67,17 @@ interface Props {
   /** Opens Settings → Model profiles on "Add model profile". */
   onAddModel(): void;
   onSettingsChanged(s: PublicSettings): void;
-  onRun(profileId: string, opts: RunOptions): Promise<RunMeta | null>;
+  onRun(choice: RunChoice, opts: RunOptions): Promise<RunMeta | null>;
   onRunClosed(): void;
   onError(e: unknown): void;
 }
 
 const ADD_LINK = "__add_link__";
 const ADD_MODEL = "__add_model__";
+/** The picker's entry for recording the test yourself, in the browser. */
+const HUMAN = "__human__";
+/** Remembers whether the person last picked themselves (the profile choice is kept apart). */
+const DECIDER_KEY = "testing-assistant.decider";
 
 export function Chat(props: Props) {
   const { testId, settings, models, activeRun } = props;
@@ -89,6 +94,12 @@ export function Chat(props: Props) {
   const setChoice = (k: string) => {
     setChoiceState(k);
     if (k) localStorage.setItem(CHOICE_KEY, k);
+  };
+  // "Me, in the browser": the person picks each action instead of a model.
+  const [human, setHumanState] = useState(() => localStorage.getItem(DECIDER_KEY) === "human");
+  const setHuman = (on: boolean) => {
+    setHumanState(on);
+    localStorage.setItem(DECIDER_KEY, on ? "human" : "ai");
   };
   const [headed, setHeaded] = useState(settings.headed);
   const [starting, setStarting] = useState(false);
@@ -175,9 +186,10 @@ export function Chat(props: Props) {
   const providerErrors = (models ?? []).filter((m) => !m.ok && settings.profiles.some((p) => p.providerId === m.providerId));
 
   const start = async (stepByStep = false) => {
-    if (!choice) return;
+    if (!human && !choice) return;
     setStarting(true);
-    const meta = await props.onRun(choice, { headed, stepByStep });
+    // A human run always shows the browser: that's where the person picks.
+    const meta = await props.onRun(human ? { decider: "human" } : { profileId: choice }, { headed: human || headed, stepByStep });
     setStarting(false);
     // A server started before step by step existed ignores the option (the page can be newer than
     // the server with --dev): say so instead of running straight through.
@@ -262,7 +274,8 @@ export function Chat(props: Props) {
           <div className="chat-empty">
             <div className="bubble assistant">
               Write the steps on the left, pick a model below and press <b>Run</b>. I'll open the site, work out each action step by
-              step, and post them here with the locator I'd use in a test.
+              step, and post them here with the locator I'd use in a test. Or pick <b>Me, in the browser</b> to record it yourself: you
+              point at each element in the browser window and I build the locators the same way.
             </div>
           </div>
         )}
@@ -285,12 +298,19 @@ export function Chat(props: Props) {
         <div className="composer-row">
           <select
             className="model-select"
-            value={choice}
-            onChange={(e) =>
-              e.target.value === ADD_LINK ? setConnecting(true) : e.target.value === ADD_MODEL ? props.onAddModel() : setChoice(e.target.value)
-            }
+            value={human ? HUMAN : choice}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === ADD_LINK) setConnecting(true);
+              else if (v === ADD_MODEL) props.onAddModel();
+              else if (v === HUMAN) setHuman(true);
+              else {
+                setHuman(false);
+                setChoice(v);
+              }
+            }}
             aria-label="Model"
-            title={picked?.problem}
+            title={human ? "You pick each action yourself, in the browser window" : picked?.problem}
           >
             {options.length === 0 && <option value="">No model profiles yet</option>}
             {options.map((g) => (
@@ -302,14 +322,18 @@ export function Chat(props: Props) {
                 ))}
               </optgroup>
             ))}
+            <optgroup label="Without a model">
+              <option value={HUMAN}>Me, in the browser</option>
+            </optgroup>
             <option value={ADD_MODEL}>+ Add model profile…</option>
             <option value={ADD_LINK}>+ Add an API link (LM Studio…)</option>
           </select>
           <button className="icon" title="Look for models again" onClick={props.onRefreshModels}>
             ⟳
           </button>
-          <label className="check" title="Open a visible browser window while exploring">
-            <input type="checkbox" checked={headed} onChange={(e) => setHeaded(e.target.checked)} aria-label="Show browser" /> Show browser
+          <label className="check" title={human ? "Recording yourself always shows the browser: you pick in it" : "Open a visible browser window while exploring"}>
+            <input type="checkbox" checked={human || headed} disabled={human} onChange={(e) => setHeaded(e.target.checked)} aria-label="Show browser" /> Show
+            browser
           </label>
           <div className="spacer" />
           {runningHere ? (
@@ -341,8 +365,16 @@ export function Chat(props: Props) {
             </div>
           ) : (
             <RunButton
-              disabled={!choice || !!picked?.problem || starting || running}
-              title={running ? `Another test is running (${activeRun!.testName})` : picked?.problem ? `Can't run this model: ${picked.problem}` : undefined}
+              disabled={(!human && (!choice || !!picked?.problem)) || starting || running}
+              title={
+                running
+                  ? `Another test is running (${activeRun!.testName})`
+                  : !human && picked?.problem
+                    ? `Can't run this model: ${picked.problem}`
+                    : human
+                      ? "Opens the site in a browser window, where you pick each action"
+                      : undefined
+              }
               label={starting ? "Starting…" : "▶ Run"}
               onRun={(stepByStep) => void start(stepByStep)}
             />
@@ -544,6 +576,8 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
   const decided = new Map<number, DecidedEvent>();
   const shown = new Set<number>();
   let model = "";
+  /** A person picks the actions (from the run's start): no prompts, tokens or model calls to show. */
+  let human = false;
   let warnedUnreported = false;
   const callInfo = (n: number) => {
     const d = decided.get(n);
@@ -564,11 +598,19 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
     switch (e.type) {
       case "run-started":
         model = e.model;
+        human = e.decider === "human";
         out.push(
-          <div key={i} className="bubble assistant">
-            Exploring <b>{e.name}</b> with <code>{e.model}</code> in {e.browser}
-            {reasoning ? <>, reasoning {reasoning}</> : null}.
-          </div>,
+          human ? (
+            <div key={i} className="bubble assistant">
+              Recording <b>{e.name}</b> with you in {e.browser}. For each step, point at an element in the browser window and click it,
+              check the action, and press Enter; then <b>Step done</b>.
+            </div>
+          ) : (
+            <div key={i} className="bubble assistant">
+              Exploring <b>{e.name}</b> with <code>{e.model}</code> in {e.browser}
+              {reasoning ? <>, reasoning {reasoning}</> : null}.
+            </div>
+          ),
         );
         break;
       case "decided":
@@ -652,9 +694,11 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
                 {e.observed?.appeared?.slice(0, 2).map((x) => (
                   <span key={x} className="chip">+ {x}</span>
                 ))}
-                <button className="link small" onClick={() => onPrompt(e.decision)}>
-                  what the model saw
-                </button>
+                {!human && (
+                  <button className="link small" onClick={() => onPrompt(e.decision)}>
+                    what the model saw
+                  </button>
+                )}
                 {callInfo(e.decision)}
               </div>
             </div>
@@ -679,9 +723,11 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
               ) : null}
               {e.message.split("\n")[0]}
               {e.reason && <span className="reason"> — “{e.reason}”</span>}{" "}
-              <button className="link small" onClick={() => onPrompt(e.decision)}>
-                prompt
-              </button>{" "}
+              {!human && (
+                <button className="link small" onClick={() => onPrompt(e.decision)}>
+                  prompt
+                </button>
+              )}{" "}
               {callInfo(e.decision)}
             </div>
           </div>,
@@ -730,7 +776,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
       case "replay-started":
         out.push(
           <div key={i} className="note">
-            Replaying the actions in a fresh browser, without the AI…
+            {human ? "Replaying the recorded actions in a fresh browser…" : "Replaying the actions in a fresh browser, without the AI…"}
           </div>,
         );
         break;
@@ -761,7 +807,9 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
             testId={testId}
             runId={runId}
           >
-            {s.actions} actions · {s.modelCalls} model calls · {s.rejections} retried · {statsTokens(s)} · {(s.durationMs / 1000).toFixed(1)} s
+            {human
+              ? `${s.actions} actions · ${s.rejections} retried · ${(s.durationMs / 1000).toFixed(1)} s`
+              : `${s.actions} actions · ${s.modelCalls} model calls · ${s.rejections} retried · ${statsTokens(s)} · ${(s.durationMs / 1000).toFixed(1)} s`}
           </Summary>,
         );
         break;

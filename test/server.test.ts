@@ -6,15 +6,48 @@ import { request } from "node:http";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Locator } from "playwright";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { startSite, type RunningSite } from "../bench/site/server.ts";
+import type { Decision } from "../src/agent/actions.schema.ts";
 import { loadConfig } from "../src/config.ts";
+import type { CaptureChannel } from "../src/human/decider.ts";
+import { refAtPoint } from "../src/human/tags.ts";
 import { startUiServer, type UiServer } from "../src/server/http.ts";
 import { RunManager } from "../src/server/runs.ts";
 import { SettingsStore } from "../src/server/settings.ts";
 import { Workspace } from "../src/server/workspace.ts";
 
 const CASES = join(import.meta.dirname, "..", "bench", "cases");
+
+/**
+ * The person in human runs: points at elements, takes the action offered first, and fills in
+ * values. What to do next depends only on the step and how many actions it has so far.
+ */
+const person: CaptureChannel = {
+  async ask(turn, tools) {
+    const p = tools.page;
+    const pick = async (loc: Locator) => {
+      const b = (await loc.boundingBox())!;
+      const ref = await refAtPoint(p, b.x + b.width / 2, b.y + b.height / 2);
+      return tools.choices(ref!)!.choices[0]!.decision;
+    };
+    switch (`${turn.stepId}:${turn.done.length}`) {
+      case "s1:0":
+        return { action: "goto", url: "/login" };
+      case "s2:0":
+        return { ...(await pick(p.getByLabel("Email"))), value: "{{EMAIL}}" } as Decision;
+      case "s2:1":
+        return { ...(await pick(p.getByLabel("Password"))), value: "{{PASSWORD}}" } as Decision;
+      case "s2:2":
+        return pick(p.getByRole("button", { name: "Sign in" }));
+      case "s3:0":
+        return pick(p.getByRole("heading", { name: "Welcome" }));
+      default:
+        return { action: "done" };
+    }
+  },
+};
 
 let site: RunningSite;
 let ui: UiServer;
@@ -36,7 +69,10 @@ beforeAll(async () => {
 
   const settings = new SettingsStore(join(root, ".explorer"));
   settings.save({ ...settings.get(), channel: loadConfig().browser.channel ?? "chrome" });
-  runs = new RunManager(ws, settings, { config: { promptVariant: "v1", maxSnapshotTokens: 6000 } });
+  runs = new RunManager(ws, settings, {
+    config: { promptVariant: "v1", maxSnapshotTokens: 6000 },
+    human: { channel: () => person, headed: false },
+  });
   ui = await startUiServer({ ws, settings, runs, port: 0 });
 });
 
@@ -332,5 +368,31 @@ describe("a run", () => {
     await runs.idle();
     const meta = (await api("GET", "tests/login/runs")).data.find((r: { runId: string }) => r.runId === data.runId);
     expect(meta.status).toBe("stopped");
+  });
+});
+
+describe("a human run", () => {
+  test("the person picks; the run is streamed, recorded and kept like any other", async () => {
+    await runs.idle();
+    const started = await api("POST", "tests/login/runs", { decider: "human" });
+    expect(started.status).toBe(201);
+    expect(started.data).toMatchObject({ model: "Human", decider: "human" });
+    const runId = started.data.runId as string;
+
+    const text = await (await fetch(`${ui.url}api/tests/login/runs/${runId}/events?token=${ui.token}`)).text();
+    const events = text
+      .split("\n\n")
+      .filter((b) => b.startsWith("data: "))
+      .map((b) => JSON.parse(b.slice(6)) as { type: string; [k: string]: unknown });
+    expect(events.find((e) => e.type !== "activity")).toMatchObject({ type: "run-started", model: "Human", decider: "human" });
+    expect(events.some((e) => e.type === "activity" && e.label === "Waiting for you in the browser window…")).toBe(true);
+    // Nothing model-only: no "deciding", no replies, no token counts.
+    expect(events.some((e) => e.type === "deciding" || e.type === "decided" || e.type === "thinking")).toBe(false);
+    expect(events.filter((e) => e.type === "action")).toHaveLength(5);
+    expect(events.at(-1)).toMatchObject({ type: "run-closed", meta: { status: "complete", stepsPassed: 3, decider: "human" } });
+
+    const trace = (await api("GET", `tests/login/runs/${runId}/trace`)).data;
+    expect(trace).toMatchObject({ status: "complete", replay: { passed: true }, meta: { model: "Human", decider: "human" } });
+    expect(text).not.toContain("hunter2");
   });
 });

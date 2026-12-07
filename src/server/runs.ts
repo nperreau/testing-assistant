@@ -9,12 +9,18 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { AiDecider } from "../agent/ai-decider.ts";
+import type { Decider } from "../agent/decider.ts";
 import { explore, type ExploreEvent } from "../agent/explore.ts";
 import { SetupError } from "../browser/perform.ts";
+import { HumanDecider, type CaptureChannel } from "../human/decider.ts";
+import { OverlayChannel } from "../human/overlay.ts";
 import { ProviderError } from "../llm/backends/openai-compatible.ts";
 import { loadTest, TestFileError } from "../testfile.ts";
 import { modelFor, type ModelChoice, type SettingsStore } from "./settings.ts";
 import type { RunMeta, Workspace } from "./workspace.ts";
+
+/** Who decides a run's actions: a model (by profile), or the person, in the browser. */
+export type RunChoice = ModelChoice | { decider: "human" };
 
 /** Events as the UI sees them: the explorer's, plus the server's own. */
 export type UiEvent = (ExploreEvent | { type: "run-error"; message: string } | { type: "run-closed"; meta: RunMeta }) & { ts: string };
@@ -45,15 +51,25 @@ export class RunManager {
   constructor(
     private readonly ws: Workspace,
     private readonly settings: SettingsStore,
-    private readonly opts: { config: { promptVariant: string; maxSnapshotTokens: number } },
+    private readonly opts: {
+      config: { promptVariant: string; maxSnapshotTokens: number };
+      /**
+       * How human runs get the person's picks. Default: the overlay, in a visible browser. Tests
+       * pass a scripted person and a hidden browser.
+       */
+      human?: { channel(): CaptureChannel; headed: boolean };
+    },
   ) {}
 
   get current(): RunMeta | undefined {
     return this.active?.meta.status === "running" ? this.active.meta : undefined;
   }
 
-  /** `stepByStep` pauses after each step until `continue` is called. */
-  start(testId: string, choice: ModelChoice, headed: boolean, stepByStep = false): RunMeta {
+  /**
+   * `stepByStep` pauses after each step until `continue` is called. A human run always shows the
+   * browser: that's where the person picks.
+   */
+  start(testId: string, choice: RunChoice, headed: boolean, stepByStep = false): RunMeta {
     if (this.current) throw new Busy(`a run is already going (${this.current.testName}); stop it first`);
     const s = this.settings.get();
     const testPath = this.ws.testPath(testId);
@@ -64,15 +80,29 @@ export class RunManager {
     mkdirSync(join(dir, "shots"), { recursive: true });
 
     const warnings: string[] = [];
-    const { model, resolved } = modelFor(choice, s, (m) => warnings.push(m));
-    if ("profileId" in choice) this.settings.setLastProfile(choice.profileId);
+    let decider: Decider;
+    let resolved: ReturnType<typeof modelFor>["resolved"];
+    if ("decider" in choice) {
+      decider = new HumanDecider(this.opts.human?.channel() ?? new OverlayChannel());
+      headed = this.opts.human?.headed ?? true;
+    } else {
+      const built = modelFor(choice, s, (m) => warnings.push(m));
+      resolved = built.resolved;
+      if ("profileId" in choice) this.settings.setLastProfile(choice.profileId);
+      decider = new AiDecider(built.model, {
+        promptVariant: this.opts.config.promptVariant,
+        requireReason: built.model.requireReason ?? s.requireReason,
+        streamReplies: true,
+      });
+    }
     const reasoning = resolved?.reasoning;
 
     const meta: RunMeta = {
       runId,
       testId,
       testName: test.file.name,
-      model: model.id,
+      model: decider.id,
+      ...(decider.kind === "human" ? { decider: "human" as const } : {}),
       startedAt: new Date().toISOString(),
       status: "running",
       stepsTotal: test.steps.length,
@@ -115,11 +145,7 @@ export class RunManager {
       try {
         const result = await explore({
           test,
-          decider: new AiDecider(model, {
-            promptVariant: this.opts.config.promptVariant,
-            requireReason: model.requireReason ?? s.requireReason,
-            streamReplies: true,
-          }),
+          decider,
           runId,
           signal: run.abort.signal,
           screenshotDir: join(dir, "shots"),

@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./styles.css";
-import { api, ApiError, type ProviderModels, type PublicSettings, type RunMeta, type RunOptions, type TestDto, type TestSummary } from "./api.ts";
+import { api, ApiError, type ProviderModels, type PublicSettings, type RunChoice, type RunMeta, type RunOptions, type TestDto, type TestSummary } from "./api.ts";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Editor, draftFromTest, draftToSave, type Draft } from "./components/Editor.tsx";
 import { Chat } from "./components/Chat.tsx";
@@ -169,14 +169,14 @@ function App() {
     }
   };
 
-  const run = async (profileId: string, opts: RunOptions): Promise<RunMeta | null> => {
+  const run = async (choice: RunChoice, opts: RunOptions): Promise<RunMeta | null> => {
     if (!selected) return null;
     if (dirty && !(await save())) {
       notify("error", "Fix the test before running it (see the message under the editor).");
       return null;
     }
     try {
-      const meta = await api.startRun(selected, profileId, opts);
+      const meta = await api.startRun(selected, choice, opts);
       setState((s) => (s ? { ...s, activeRun: meta } : s));
       return meta;
     } catch (e) {
