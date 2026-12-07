@@ -139,6 +139,10 @@ function render(e: ExploreEvent) {
     case "state-saved":
       console.log(` Saved state to ${e.path}`);
       break;
+    case "activity":
+      // The rest is quick, or shows in the lines above; a model loading can take a while.
+      if (e.phase === "waking") console.log(`     … ${e.label}`);
+      break;
     case "run-finished":
       break;
   }

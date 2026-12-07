@@ -1,8 +1,9 @@
 /**
  * Runs explorations for the UI: one at a time (one browser, usually one local GPU).
  * Every event is kept in memory for live listeners and appended to the run's events.jsonl,
- * so a finished run's chat can be shown again later. "thinking" (the reply being written) is the
- * exception: it only goes to live listeners, and only the latest one is kept.
+ * so a finished run's chat can be shown again later. "thinking" (the reply being written) and
+ * "activity" (what the run is busy with) are the exception: they only go to live listeners, and
+ * only the latest of each is kept.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -32,6 +33,8 @@ interface ActiveRun {
   resume?: () => void;
   /** The reply being written right now, for listeners that join mid-reply. */
   thinking?: UiEvent;
+  /** What the run is busy with right now, for listeners that join mid-way. */
+  activity?: UiEvent;
 }
 
 export class Busy extends Error {}
@@ -97,8 +100,14 @@ export class RunManager {
       const ev = { ...e, ts: new Date().toISOString() } as UiEvent;
       if (ev.type === "thinking") {
         run.thinking = ev;
+      } else if (ev.type === "activity") {
+        run.activity = ev;
       } else {
-        run.thinking = undefined;
+        // A warning comes in the middle of something; anything else ends what was going on.
+        if (ev.type !== "warning") {
+          run.thinking = undefined;
+          run.activity = undefined;
+        }
         run.events.push(ev);
         appendFileSync(join(dir, "events.jsonl"), JSON.stringify(ev) + "\n");
       }
@@ -201,6 +210,7 @@ export class RunManager {
     const a = this.active;
     if (a && a.meta.runId === runId && a.meta.testId === testId) {
       for (const e of a.events) listener(e);
+      if (a.activity) listener(a.activity);
       if (a.thinking) listener(a.thinking);
       if (a.meta.status !== "running") {
         onEnd();

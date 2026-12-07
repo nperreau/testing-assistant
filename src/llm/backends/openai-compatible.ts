@@ -5,6 +5,7 @@
  * Only transport: no JSON strategy, no validation (see ../decide.ts).
  */
 import type { ChatMessage, Reasoning, TokenUsage } from "../types.ts";
+import { localLoaded } from "../loaded.ts";
 
 export interface OpenAICompatibleOptions {
   /** Base URL including `/v1`, e.g. http://localhost:11434/v1 */
@@ -64,6 +65,8 @@ export interface ChatBackend {
    * mid-reply: the call then throws an AbortError (not a ProviderError).
    */
   chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta, signal?: AbortSignal): Promise<ChatReply>;
+  /** Whether the model is in the server's memory (false: the next call loads it first). Undefined when the server can't tell. */
+  loaded?(signal?: AbortSignal): Promise<boolean | undefined>;
 }
 
 /** The request's own time limit, plus the caller's cancel signal if any. */
@@ -82,11 +85,21 @@ export class OpenAICompatibleBackend implements ChatBackend {
   private reasoningRefused = false;
   /** Set once the server refused to stream; later replies come whole. */
   private streamingRefused = false;
+  /** Set once the server couldn't say whether the model is loaded (not LM Studio or Ollama). */
+  private cantTellLoaded = false;
 
   constructor(readonly opts: OpenAICompatibleOptions) {}
 
   get url(): string {
     return `${this.opts.endpoint.replace(/\/+$/, "")}/chat/completions`;
+  }
+
+  async loaded(signal?: AbortSignal): Promise<boolean | undefined> {
+    if (this.cantTellLoaded) return undefined;
+    const r = await localLoaded(this.opts.endpoint, this.opts.model, signal);
+    // A server that can't tell once won't later: stop asking before every call.
+    if (r === undefined && !signal?.aborted) this.cantTellLoaded = true;
+    return r;
   }
 
   async chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta, signal?: AbortSignal): Promise<ChatReply> {

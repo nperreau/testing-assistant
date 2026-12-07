@@ -34,6 +34,11 @@ const requests: Req[] = [];
 
 beforeAll(async () => {
   server = createServer((req, res) => {
+    // "Is the model loaded?" checks (GET /api/ps, …): this fake server can't tell, like llama.cpp.
+    if (req.method === "GET") {
+      res.writeHead(404).end();
+      return;
+    }
     let data = "";
     req.on("data", (c) => (data += c));
     req.on("end", () => {

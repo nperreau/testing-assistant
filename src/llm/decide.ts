@@ -142,6 +142,10 @@ export class LlmDecisionModel implements DecisionModel {
     return this.strategy;
   }
 
+  async isLoaded(signal?: AbortSignal): Promise<boolean | undefined> {
+    return this.backend.loaded?.(signal).catch(() => undefined);
+  }
+
   async decide(req: DecisionRequest): Promise<DecisionResult> {
     return this.decideWith(req.messages, req.schema, req.onProgress, req.signal);
   }

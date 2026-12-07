@@ -99,7 +99,27 @@ export type ExploreEvent =
   | { type: "replay-started" }
   | { type: "replay-finished"; passed: boolean; failedAction?: string; error?: string }
   | { type: "state-saved"; path: string }
-  | { type: "run-finished"; status: Trace["status"]; stats: ExploreStats };
+  | { type: "run-finished"; status: Trace["status"]; stats: ExploreStats }
+  /**
+   * What the run is busy with right now, for the live status line ("Waking up…",
+   * "Navigating to /login…"). Live only, like "thinking": the UI server doesn't save these, and
+   * the next saved event other than a warning ends it.
+   */
+  | { type: "activity"; phase: ActivityPhase; label: string };
+
+export type ActivityPhase =
+  | "browser"
+  | "setup"
+  | "reading"
+  | "waking"
+  | "thinking"
+  | "navigating"
+  | "acting"
+  | "settling"
+  | "replaying"
+  | "closing";
+
+
 
 export interface ExploreStats {
   actions: number;
@@ -216,6 +236,9 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     });
   };
 
+  const activity = (phase: ActivityPhase, label: string) => emit({ type: "activity", phase, label });
+
+  activity("browser", "Starting the browser…");
   const { browser, description } = await launchBrowser({
     channel: opts.channel,
     headed: opts.headed,
@@ -246,6 +269,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   emit({ type: "run-started", runId, name: test.file.name, model: model.id, browser: description, logPath });
 
   try {
+    activity("setup", test.useStatePath || test.file.setup?.length ? "Setting up the test…" : "Opening a new page…");
     const context = await browser.newContext({
       storageState: test.useStatePath,
       httpCredentials: httpCredentials(test.file.httpAuth, test.values, test.file.baseURL),
@@ -291,6 +315,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           break;
         }
 
+        activity("reading", "Reading the page…");
         const snap = await takeSnapshot(page, redactor);
         const maxSnapshotTokens = opts.maxSnapshotTokens ?? 6000;
         const rendered = renderSnapshotWithInfo(snap, {
@@ -327,7 +352,10 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         };
         const messages = buildMessages({ system, requireReason: opts.requireReason, ...input });
 
+        // Asked first, so a model that has to load says "Waking up" from the start, not "Thinking".
+        const loaded = await model.isLoaded?.(opts.signal).catch(() => undefined);
         emit({ type: "deciding", stepId: step.id, turn });
+        if (loaded === false) activity("waking", "Waking up…");
         const decisionIndex = stats.modelCalls;
         stats.modelCalls++;
         let decision;
@@ -340,7 +368,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             signal: opts.signal,
             onProgress: opts.streamReplies
               ? (p) => {
-                  // Every piece would be too many events: a few per second is enough to watch.
+                          // Every piece would be too many events: a few per second is enough to watch.
                   const now = Date.now();
                   if (now - lastLive < LIVE_INTERVAL_MS && p.tokens > 1) return;
                   lastLive = now;
@@ -419,11 +447,13 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           if (failed.some((f) => f.attempted === attempted)) {
             throw new HarnessError(`you already tried ${attempted} for this step and it didn't work; do something different, or reply "fail" if the step can't be done`);
           }
+          if ("ref" in decision && decision.ref) activity("acting", "Finding the element…");
           const action = await toTraceAction(page, ctx, snap, decision, `${step.id}.a${step.actions.length + 1}`, test, redactor, {
             testIdAttribute: opts.testIdAttribute ?? "data-testid",
           }).catch((e: unknown) => {
             throw e instanceof RefError || e instanceof LocatorError ? new HarnessError(e.message) : e;
           });
+          activity(action.type === "goto" ? "navigating" : "acting", actionLabel(action));
           const key = `${action.type}:${"target" in action && action.target ? toCode(action.target.locator) : ""}`;
           if (last && last.key === key && !last.effect && action.type === "click") {
             throw new HarnessError("you just did exactly this and nothing changed on the page; try something else");
@@ -441,6 +471,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
               if (e instanceof LoadTimeoutError) throw new RetryableError(e.message);
               throw isActionFailure(e) ? new HarnessError(shortError(e)) : e;
             });
+            activity("settling", "Waiting for the page to settle…");
             await settle(page, settleOpts);
           } finally {
             nav.stop();
@@ -467,6 +498,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           // The box goes on the after-shot when the element is still on screen. After a navigation
           // the same locator may find a different element, so then it's the before-shot.
           const afterBox = boxed && !observed.urlChanged ? await measure(page, locateBoxed) : undefined;
+          if (opts.screenshotDir) activity("settling", "Taking a screenshot…");
           const screenshot = await shoot(page, opts.screenshotDir, action.id);
           let highlight: Highlight | undefined;
           if (afterBox && screenshot) highlight = { screenshot, ...afterBox, moment: "after" };
@@ -533,6 +565,9 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
 
     if (trace.steps.every((s) => s.status === "passed")) {
       emit({ type: "replay-started" });
+      const total = trace.steps.reduce((n, s) => n + s.actions.length, 0);
+      let replayed = 0;
+      if (total) activity("replaying", `Replaying action 1 of ${total}…`);
       const result = await replay(trace, {
         browser,
         values: test.values,
@@ -543,6 +578,10 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         assertTimeout: opts.assertTimeout,
         navigationTimeout: opts.navigationTimeout,
         settle: settleOpts,
+        onAction: () => {
+          replayed++;
+          if (replayed < total) activity("replaying", `Replaying action ${replayed + 1} of ${total}…`);
+        },
       });
       trace.replay = result;
       emit({ type: "replay-finished", ...result });
@@ -552,6 +591,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       }
     }
   } finally {
+    activity("closing", "Closing the browser…");
     await browser.close();
   }
 
@@ -703,6 +743,36 @@ async function toTraceAction(
     }
   }
 }
+
+/** The status line while an action runs. Never shows typed values: only the element and the URL. */
+function actionLabel(a: TraceAction): string {
+  const el = "target" in a && a.target ? targetName(a.target) : "";
+  switch (a.type) {
+    case "goto":
+      return `Navigating to ${clip(a.url, 60)}…`;
+    case "click":
+      return `Clicking ${el || "the element"}…`;
+    case "fill":
+      return `Typing into ${el || "the field"}…`;
+    case "select":
+      return `Choosing an option in ${el || "the list"}…`;
+    case "check":
+      return `${a.checked ? "Checking" : "Unchecking"} ${el || "the box"}…`;
+    case "press":
+      return `Pressing ${a.key}…`;
+    case "assert":
+      return "Checking the page…";
+  }
+}
+
+function targetName(t: NonNullable<Extract<TraceAction, { type: "click" }>["target"]>): string {
+  const f = t.fingerprint;
+  const name = f?.name?.trim() || f?.text?.trim();
+  if (name) return `“${clip(name.replace(/\s+/g, " "), 40)}”`;
+  return f?.role ? `the ${f.role}` : "";
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 function summarize(a: TraceAction): string {
   const loc = "target" in a && a.target ? toCode(a.target.locator) : "";

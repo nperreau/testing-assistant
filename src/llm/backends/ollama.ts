@@ -7,6 +7,7 @@
  * API takes `options.num_ctx` per request.
  */
 import type { ChatMessage, Reasoning } from "../types.ts";
+import { ollamaLoaded } from "../loaded.ts";
 import { HttpError, isAbort, lines, ProviderError, refusesReasoning, requestSignal, type ChatBackend, type ChatReply, type OnDelta, type ResponseFormat } from "./openai-compatible.ts";
 
 interface OllamaChunk {
@@ -41,7 +42,15 @@ export class OllamaBackend implements ChatBackend {
   constructor(readonly opts: OllamaOptions) {}
 
   get url(): string {
-    return `${this.opts.endpoint.replace(/\/+$/, "").replace(/\/(v1|api)$/, "")}/api/chat`;
+    return `${this.root}/api/chat`;
+  }
+
+  private get root(): string {
+    return this.opts.endpoint.replace(/\/+$/, "").replace(/\/(v1|api)$/, "");
+  }
+
+  loaded(signal?: AbortSignal): Promise<boolean | undefined> {
+    return ollamaLoaded(this.root, this.opts.model, signal);
   }
 
   async chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta, signal?: AbortSignal): Promise<ChatReply> {

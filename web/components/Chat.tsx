@@ -20,6 +20,7 @@ type TraceAction = Trace["steps"][number]["actions"][number];
 type ActionEvent = Extract<UiEvent, { type: "action" }>;
 type DecidedEvent = Extract<UiEvent, { type: "decided" }>;
 type ThinkingEvent = Extract<UiEvent, { type: "thinking" }>;
+type ActivityEvent = Extract<UiEvent, { type: "activity" }>;
 type PausedEvent = Extract<UiEvent, { type: "paused" }>;
 type Usage = NonNullable<DecidedEvent["usage"]>;
 type Highlight = NonNullable<ActionEvent["highlight"]>;
@@ -65,6 +66,8 @@ export function Chat(props: Props) {
   const [events, setEvents] = useState<UiEvent[]>([]);
   /** The model's reply while it is being written (live only, never saved). */
   const [thinking, setThinking] = useState<ThinkingEvent | null>(null);
+  /** What the run is busy with right now (live only, never saved). */
+  const [activity, setActivity] = useState<ActivityEvent | null>(null);
   const [live, setLive] = useState(false);
   // The picked model stays picked across tests and reloads (falls back to the last model run).
   const [choice, setChoiceState] = useState<string>(() => savedChoice(settings));
@@ -105,6 +108,7 @@ export function Chat(props: Props) {
   useEffect(() => {
     setEvents([]);
     setThinking(null);
+    setActivity(null);
     if (!runId) return;
     setLive(true);
     stick.current = true;
@@ -112,14 +116,20 @@ export function Chat(props: Props) {
       testId,
       runId,
       (e) => {
-        // The reply being written replaces itself; any other event means it is over.
+        // The reply being written and the activity line replace themselves. A warning comes in the
+        // middle of either; any other event means they are over.
         if (e.type === "thinking") return setThinking(e);
-        setThinking(null);
+        if (e.type === "activity") return setActivity(e);
+        if (e.type !== "warning") {
+          setThinking(null);
+          setActivity(null);
+        }
         setEvents((xs) => [...xs, e]);
       },
       () => {
         setLive(false);
         setThinking(null);
+        setActivity(null);
       },
     );
     return () => {
@@ -141,7 +151,7 @@ export function Chat(props: Props) {
   useLayoutEffect(() => {
     const el = listRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [events, thinking]);
+  }, [events, thinking, activity]);
 
   // Pick a default model once the list arrives.
   const options = useMemo(() => modelGroups(models, settings), [models, settings]);
@@ -250,6 +260,7 @@ export function Chat(props: Props) {
         <Messages
           events={events}
           thinking={thinking}
+          activity={activity}
           reasoning={meta?.reasoning}
           allPassed={!!meta?.stepsTotal && meta.stepsPassed === meta.stepsTotal}
           live={live}
@@ -513,6 +524,8 @@ interface MessagesProps {
   events: UiEvent[];
   /** The reply being written, if the model is answering right now. */
   thinking: ThinkingEvent | null;
+  /** What the run is busy with right now, if it said. */
+  activity: ActivityEvent | null;
   /** The run's reasoning switch, if it had one. */
   reasoning?: "on" | "off";
   /** The run is over and every step of the test passed. */
@@ -524,7 +537,7 @@ interface MessagesProps {
   onPrompt(n: number): void;
 }
 
-function Messages({ events, thinking, reasoning, allPassed, live, testId, runId, onImage, onPrompt }: MessagesProps) {
+function Messages({ events, thinking, activity, reasoning, allPassed, live, testId, runId, onImage, onPrompt }: MessagesProps) {
   const out: React.ReactNode[] = [];
   // Model calls by decision index; each is shown once, with the action, retry or step result it led to.
   const decided = new Map<number, DecidedEvent>();
@@ -765,22 +778,48 @@ function Messages({ events, thinking, reasoning, allPassed, live, testId, runId,
 
   if (live && thinking && last?.type === "deciding") {
     out.push(<LiveReply key="live" t={thinking} />);
-  } else if (live && last && (last.type === "deciding" || last.type === "step-started" || last.type === "run-started" || last.type === "resumed")) {
-    out.push(
-      <div key="typing" className="bubble assistant typing" aria-label="The model is thinking">
-        <span />
-        <span />
-        <span />
-      </div>,
-    );
-  } else if (live && last && last.type !== "run-closed" && last.type !== "run-finished" && last.type !== "paused") {
-    out.push(
-      <div key="working" className="note muted">
-        working…
-      </div>,
-    );
+  } else if (live) {
+    const label = activity?.label ?? idleLabel(last);
+    if (label) out.push(<StatusLine key="status" label={label} />);
   }
   return <>{out}</>;
+}
+
+/**
+ * The status line when the run hasn't said what it's doing (it starts, or an older server):
+ * a label from the last event. Null when nothing is going on, or the event shows its own progress.
+ */
+function idleLabel(last: UiEvent | undefined): string | null {
+  switch (last?.type) {
+    case undefined:
+      return "Starting…";
+    case "deciding":
+      return "Thinking…";
+    case "browser-install":
+      return last.status === "running" ? null : "Starting the browser…";
+    case "replay-started":
+      return "Replaying…";
+    case "paused":
+    case "run-finished":
+    case "run-closed":
+      return null;
+    default:
+      return "Working…";
+  }
+}
+
+/** What the run is doing right now, as a short line under the conversation. */
+function StatusLine({ label }: { label: string }) {
+  return (
+    <div className="bubble assistant status-line" role="status" aria-live="polite">
+      <span className="typing" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+      <span>{label}</span>
+    </div>
+  );
 }
 
 function Summary({

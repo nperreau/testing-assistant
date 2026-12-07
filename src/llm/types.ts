@@ -81,6 +81,11 @@ export interface DecisionModel {
   /** Whether this model should be asked for a "reason" before each action (undefined = config default). */
   readonly requireReason?: boolean;
   decide(req: DecisionRequest): Promise<DecisionResult>;
+  /**
+   * Whether the model is loaded on its server (false: the next call waits for it to load).
+   * Undefined, or no method, when that can't be known.
+   */
+  isLoaded?(signal?: AbortSignal): Promise<boolean | undefined>;
 }
 
 /** The model could not produce a valid decision (after retries). Fails the step. */

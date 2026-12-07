@@ -196,7 +196,12 @@ describe("a run", () => {
       .split("\n\n")
       .filter((b) => b.startsWith("data: "))
       .map((b) => JSON.parse(b.slice(6)) as { type: string; [k: string]: unknown });
-    expect(events[0]!.type).toBe("run-started");
+    // The status line ("Reading the page…", "Typing into “Email”…") streams live but isn't saved.
+    const activity = events.filter((e) => e.type === "activity").map((e) => e.label);
+    expect(activity).toContain("Reading the page…");
+    expect(activity).toContain("Typing into “Email”…");
+    const saved = events.filter((e) => e.type !== "activity");
+    expect(saved[0]!.type).toBe("run-started");
     expect(events.filter((e) => e.type === "action")).toHaveLength(5);
     expect(events.some((e) => e.type === "deciding")).toBe(true);
     // One "decided" per model call; the scripted model reports no tokens, and the stats say so.
@@ -223,7 +228,8 @@ describe("a run", () => {
 
     // Replaying a finished run's events works the same way.
     const again = await (await fetch(`${ui.url}api/tests/login/runs/${runId}/events?token=${ui.token}`)).text();
-    expect(again.split("\n\n").filter((b) => b.startsWith("data: "))).toHaveLength(events.length);
+    expect(again.split("\n\n").filter((b) => b.startsWith("data: "))).toHaveLength(saved.length);
+    expect(again).not.toContain('"type":"activity"');
 
     // No secret anywhere the browser can read.
     expect(text).not.toContain("hunter2");
