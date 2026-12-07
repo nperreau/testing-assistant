@@ -68,8 +68,8 @@ export class RunManager {
 
   /**
    * How far a run that didn't complete can be resumed: the steps it passed that the test still
-   * starts with (see `resumableSteps`). `steps` 0: nothing to resume; equal to `total`: every
-   * step passed already, so there is nothing left to explore either.
+   * starts with (see `resumableSteps`), 0 for none. A new run can start at any step from 1 to
+   * `steps + 1` (at most `total`), replaying the ones before it.
    */
   resumable(testId: string, runId: string): { steps: number; total: number } {
     const test = loadTest(this.ws.testPath(testId));
@@ -85,9 +85,10 @@ export class RunManager {
   /**
    * `stepByStep` pauses after each step until `continue` is called. A human run always shows the
    * browser: that's where the person picks. `resumeFrom`, a run of this test that didn't complete:
-   * the steps it passed are replayed as recorded, and the rest explored.
+   * the steps before `fromStep` (1-based; default: the first step it didn't pass) are replayed as
+   * it recorded them, and the rest explored. From step 1 is a plain run.
    */
-  start(testId: string, choice: RunChoice, headed: boolean, stepByStep = false, resumeFrom?: string): RunMeta {
+  start(testId: string, choice: RunChoice, headed: boolean, stepByStep = false, resumeFrom?: string, fromStep?: number): RunMeta {
     if (this.current) throw new Busy(`a run is already going (${this.current.testName}); stop it first`);
     const s = this.settings.get();
     const testPath = this.ws.testPath(testId);
@@ -97,8 +98,12 @@ export class RunManager {
     if (resumeFrom) {
       const steps = this.resumeSteps(testId, resumeFrom, test.steps);
       if (!steps.length) throw new ValidationError("that run has no passed steps the test still starts with: nothing to resume");
-      if (steps.length === test.steps.length) throw new ValidationError("every step passed in that run: run the test again instead");
-      resume = { runId: resumeFrom, steps };
+      const last = Math.min(steps.length + 1, test.steps.length);
+      const from = fromStep ?? last;
+      if (!Number.isInteger(from) || from < 1 || from > last) {
+        throw new ValidationError(`that run can be resumed from step 1 to ${last}, not ${from}`);
+      }
+      if (from > 1) resume = { runId: resumeFrom, steps: steps.slice(0, from - 1) };
     }
     const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
     const dir = this.ws.runDir(testId, runId);

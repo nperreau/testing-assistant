@@ -270,11 +270,14 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
             stepByStep?: boolean;
             /** A run of this test that didn't complete: replay its passed steps, explore the rest. */
             resumeFrom?: string;
+            /** With `resumeFrom`: the step to start exploring at (1-based); the ones before it are replayed. */
+            fromStep?: number;
           };
           // `decider: "human"`: the person picks in the browser; otherwise a model profile does.
           const choice: RunChoice = body.decider === "human" ? { decider: "human" } : choiceOf(body);
           const resumeFrom = typeof body.resumeFrom === "string" && body.resumeFrom ? body.resumeFrom : undefined;
-          return json(res, 201, runs.start(b, choice, !!body.headed, !!body.stepByStep, resumeFrom));
+          const fromStep = typeof body.fromStep === "number" ? body.fromStep : undefined;
+          return json(res, 201, runs.start(b, choice, !!body.headed, !!body.stepByStep, resumeFrom, fromStep));
         }
         if (d && e === "resumable" && method === "GET") return json(res, 200, runs.resumable(b, d));
         if (d && e === "stop" && method === "POST") return json(res, 200, { stopped: runs.stop(d) });

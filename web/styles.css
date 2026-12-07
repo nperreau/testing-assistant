@@ -233,6 +233,19 @@ textarea { resize: none; width: 100%; overflow: hidden; field-sizing: content; m
 .menu.up { position: absolute; top: auto; bottom: calc(100% + 6px); right: 0; width: 240px; }
 .menu.up [role="menuitem"] { display: flex; flex-direction: column; gap: 2px; }
 .menu.up [role="menuitem"] b { font-weight: 600; }
+/* Run ▾ → Run from step… (opens to the left: the Run button is at the right edge) */
+.menu.up .has-sub { position: relative; display: flex; flex-direction: column; }
+.menu.up .has-sub > [role="menuitem"] { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+.menu.up .has-sub > [role="menuitem"] > span:first-child { display: flex; flex-direction: column; gap: 2px; }
+.menu.up .has-sub > [role="menuitem"][aria-expanded="true"] { background: var(--panel-2); }
+.sub-arrow { color: var(--muted); font-size: 16px; line-height: 1; }
+.menu.sub {
+  position: absolute; right: calc(100% + 6px); bottom: -5px; width: 320px;
+  max-height: min(60vh, 420px); overflow-x: hidden; overflow-y: auto;
+}
+/* Keeps the pointer "inside" while it crosses the gap to the open sub-menu. */
+.menu.up .has-sub.open::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: 12px; }
+.menu.up .menu.sub [role="menuitem"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .run-controls { display: inline-flex; gap: 8px; align-items: center; margin-left: auto; }
 

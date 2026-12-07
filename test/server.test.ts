@@ -366,6 +366,10 @@ describe("a run", () => {
     await api("POST", `tests/login/runs/${first.runId}/stop`);
     await runs.idle();
     expect((await api("GET", `tests/login/runs/${first.runId}/resumable`)).data).toEqual({ steps: 1, total: 3 });
+    // It can start at step 1 or 2, not past the first step it didn't pass.
+    const tooFar = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, resumeFrom: first.runId, fromStep: 3 });
+    expect(tooFar.status).toBe(400);
+    expect(tooFar.data.error).toContain("step 1 to 2");
 
     const { status, data } = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, resumeFrom: first.runId });
     expect(status).toBe(201);

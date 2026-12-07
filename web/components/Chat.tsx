@@ -203,14 +203,16 @@ export function Chat(props: Props) {
   // Providers that the profiles use and that don't answer.
   const providerErrors = (models ?? []).filter((m) => !m.ok && settings.profiles.some((p) => p.providerId === m.providerId));
 
-  const start = async (stepByStep = false, resumeFrom?: string) => {
+  /** `resume`: start at `fromStep`, replaying the steps the run recorded before it (from step 1: a plain run). */
+  const start = async (stepByStep = false, resume?: { runId: string; fromStep: number }) => {
     if (!human && !choice) return;
     setStarting(true);
+    const resumeFrom = resume && resume.fromStep > 1 ? resume.runId : undefined;
     // A human run always shows the browser: that's where the person picks.
     const meta = await props.onRun(human ? { decider: "human" } : { profileId: choice }, {
       headed: human || headed,
       stepByStep,
-      ...(resumeFrom ? { resumeFrom } : {}),
+      ...(resumeFrom ? { resumeFrom, fromStep: resume!.fromStep } : {}),
     });
     setStarting(false);
     // A server started before step by step existed ignores the option (the page can be newer than
@@ -402,9 +404,9 @@ export function Chat(props: Props) {
               }
               label={starting ? "Starting…" : "▶ Run"}
               stepByStep={!human}
-              resumeAt={resumable ? resumable.steps + 1 : undefined}
+              runFrom={resumable ? runFromSteps(resumable.steps, props.savedSteps) : undefined}
               onRun={(stepByStep) => void start(stepByStep)}
-              onResume={() => resumable && void start(false, resumable.runId)}
+              onRunFrom={(fromStep) => resumable && void start(false, { runId: resumable.runId, fromStep })}
             />
           )}
         </div>
@@ -457,33 +459,70 @@ function pausedAt(events: UiEvent[]): PausedEvent | undefined {
 }
 
 /**
- * "▶ Run" with a ▾ menu: "Step by step" pauses after each step until Continue is pressed (not for
- * a person recording: they finish each step in the browser already). "Resume from step N", when
- * the run shown didn't complete: replays the steps it passed, then goes on from there. With
- * neither, just "▶ Run".
+ * The steps a run can start at, last first: any step up to the first one the shown run didn't pass
+ * (the ones before it are replayed). Absent when that is only step 1.
+ */
+function runFromSteps(passed: number, steps: string[]): { step: number; text: string }[] | undefined {
+  const last = Math.min(passed + 1, steps.length);
+  if (last < 2) return undefined;
+  return Array.from({ length: last }, (_, i) => ({ step: last - i, text: steps[last - i - 1]! }));
+}
+
+/** Up/Down move between the items of the menu that has the focus. */
+function arrowKeys(e: React.KeyboardEvent<HTMLElement>) {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const items = [...e.currentTarget.querySelectorAll<HTMLElement>(":scope > [role=menuitem], :scope > * > [role=menuitem]")];
+  if (!items.length) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const at = items.indexOf(document.activeElement as HTMLElement);
+  const next = e.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
+  items[next]!.focus();
+}
+
+/**
+ * "▶ Run" with a ▾ menu: "Run from step…", when the run shown didn't complete: a sub-menu of the
+ * steps it can start at, replaying the ones before it as that run recorded them. "Step by step"
+ * pauses after each step until Continue is pressed (not for a person recording: they finish each
+ * step in the browser already). With neither, just "▶ Run".
  */
 function RunButton({
   disabled,
   title,
   label,
   stepByStep = true,
-  resumeAt,
+  runFrom,
   onRun,
-  onResume,
+  onRunFrom,
 }: {
   disabled: boolean;
   title?: string;
   label: string;
   stepByStep?: boolean;
-  /** The step a resumed run would start exploring at; absent: nothing to resume. */
-  resumeAt?: number;
+  /** The steps a run can start at, last first; absent: nothing to resume. */
+  runFrom?: { step: number; text: string }[];
   onRun(stepByStep: boolean): void;
-  onResume(): void;
+  onRunFrom(step: number): void;
 }) {
-  const menu = stepByStep || resumeAt !== undefined;
+  const menu = stepByStep || runFrom !== undefined;
   const [open, setOpen] = useState(false);
+  /** The "Run from step…" sub-menu; `focus`: opened from the keyboard, so its first item takes the focus. */
+  const [sub, setSub] = useState<false | { focus: boolean }>(false);
   const wrap = useRef<HTMLDivElement>(null);
   const caret = useRef<HTMLButtonElement>(null);
+  const subItem = useRef<HTMLButtonElement>(null);
+  const subMenu = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) setSub(false);
+  }, [open]);
+  useEffect(() => {
+    if (sub && sub.focus) subMenu.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+  }, [sub]);
+  const closeSub = () => {
+    setSub(false);
+    subItem.current?.focus();
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -532,20 +571,69 @@ function RunButton({
         </button>
       )}
       {menu && open && (
-        <div className="menu up" role="menu" aria-label="Run" onKeyDown={menuKeys}>
-          {resumeAt !== undefined && (
-            <button
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                onResume();
-              }}
-            >
-              <b>Resume from step {resumeAt}</b>
-              <span className="muted small">
-                Replay the {resumeAt === 2 ? "step" : `${resumeAt - 1} steps`} this run passed in a browser, then go on from step {resumeAt}
-              </span>
-            </button>
+        <div
+          className="menu up"
+          role="menu"
+          aria-label="Run"
+          onKeyDown={(e) => {
+            menuKeys(e);
+            arrowKeys(e);
+          }}
+        >
+          {runFrom && (
+            <div className={`has-sub${sub ? " open" : ""}`} onMouseEnter={() => setSub({ focus: false })} onMouseLeave={() => setSub(false)}>
+              <button
+                ref={subItem}
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={!!sub}
+                onClick={() => setSub((s) => (s ? false : { focus: true }))}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSub({ focus: true });
+                  }
+                }}
+              >
+                <span>
+                  <b>Run from step…</b>
+                  <span className="muted small">Replay the steps before it as this run recorded them, then go on</span>
+                </span>
+                <span className="sub-arrow" aria-hidden="true">
+                  ‹
+                </span>
+              </button>
+              {sub && (
+                <div
+                  className="menu sub"
+                  role="menu"
+                  aria-label="Run from step"
+                  ref={subMenu}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      closeSub();
+                    } else arrowKeys(e);
+                  }}
+                >
+                  {runFrom.map((s) => (
+                    <button
+                      key={s.step}
+                      role="menuitem"
+                      title={s.step === 1 ? `${s.text}\n(a plain run: nothing to replay)` : s.text}
+                      onClick={() => {
+                        setOpen(false);
+                        onRunFrom(s.step);
+                      }}
+                    >
+                      <b>{s.step}:</b> {s.text}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           {stepByStep && (
             <button

@@ -42,8 +42,10 @@ export interface RunOptions {
   headed: boolean;
   /** Pause after each step until Continue is pressed. */
   stepByStep?: boolean;
-  /** A run of this test that didn't complete: replay the steps it passed, then explore the rest. */
+  /** A run of this test that didn't complete: replay the steps it passed before `fromStep`, then explore the rest. */
   resumeFrom?: string;
+  /** With `resumeFrom`: the step to start exploring at (1-based). */
+  fromStep?: number;
 }
 
 const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="ui-token"]')?.content ?? "";
