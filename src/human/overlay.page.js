@@ -232,7 +232,7 @@
     }
     fill(
       bar,
-      h("div", { class: "hint" }, "Point at an element and click it · Alt+↑ / Alt+↓: the element around it / back · Esc: cancel"),
+      h("div", { class: "hint" }, "Point at an element and click it · Alt+↑ / Alt+↓: the element around it / back · Esc: cancel · Ctrl+⏎: step done"),
       h(
         "div",
         { class: "row" },
@@ -556,6 +556,7 @@
       const thenDone = e.ctrlKey || e.metaKey;
       if (prompt) confirmPrompt(thenDone);
       else if (picked && picked.info) confirmPick(thenDone);
+      else if (!picked && thenDone) answer({ action: "done" });
     } else if (e.key === "Tab") {
       // The browser would move the focus on, into the page.
       e.preventDefault();
@@ -611,6 +612,8 @@
   const onKey = (e) => {
     if (sent || popupKey(e)) return;
     if (e.key === "Escape") return cancel();
+    // Ctrl+Enter with nothing picked: the step is done, as its button says.
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey && !picked && !prompt) return answer({ action: "done" });
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     const t = current();
     if (!t) return;

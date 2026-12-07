@@ -202,7 +202,8 @@ describe("capture overlay", () => {
             expect(turn.done).toHaveLength(2);
             const text = (await state(page)).text;
             for (const line of turn.done) expect(text).toContain(line);
-            await done(page, turn);
+            // Ctrl+Enter with nothing picked: the step is done.
+            await page.keyboard.press("Control+Enter");
           },
         ],
       },
