@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, type ProviderModels, type PublicSettings, type StepDraft } from "../api.ts";
 import { splitIntoSteps } from "../../src/agent/step-text.ts";
 import { applyDraft, isStarter } from "../apply-draft.ts";
-import { firstRunnable, profileGroups, savedChoice } from "../models.ts";
+import { firstRunnable, HELPER_CHOICE_KEY, helperChoice, profileGroups } from "../models.ts";
 import type { Draft } from "./Editor.tsx";
 import { Modal } from "./Modal.tsx";
 
@@ -34,7 +34,12 @@ type Result = StepDraft & { warnings: string[]; byAi: boolean };
 
 export function DraftFromText({ draft, settings, models, onApply, onClose }: Props) {
   const [text, setText] = useState("");
-  const [choice, setChoice] = useState(() => savedChoice(settings));
+  // Starts on the default for helpers from Settings → Model profiles, else on the last one picked here.
+  const [choice, setChoiceState] = useState(() => helperChoice(settings));
+  const setChoice = (id: string) => {
+    setChoiceState(id);
+    if (id) localStorage.setItem(HELPER_CHOICE_KEY, id);
+  };
   const [working, setWorking] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +52,7 @@ export function DraftFromText({ draft, settings, models, onApply, onClose }: Pro
   const groups = useMemo(() => profileGroups(models, settings), [models, settings]);
   const all = groups.flatMap((g) => g.items.map((i) => i.id));
   useEffect(() => {
-    if (!all.includes(choice)) setChoice(firstRunnable(groups));
+    if (!all.includes(choice)) setChoiceState(firstRunnable(groups));
   }, [all.join("|"), choice]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const profile = settings.profiles.find((p) => p.id === choice);

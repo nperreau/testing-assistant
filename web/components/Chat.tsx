@@ -13,7 +13,7 @@ import {
 import { describeAction, locatorCode, narrateAction, timeAgo } from "../describe.ts";
 import { Modal } from "./Modal.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
-import { CHOICE_KEY, firstRunnable, profileGroups, savedChoice } from "../models.ts";
+import { CHOICE_KEY, deciderDefault, firstRunnable, HUMAN, profileGroups, savedChoice } from "../models.ts";
 
 type TraceAction = Trace["steps"][number]["actions"][number];
 type ActionEvent = Extract<UiEvent, { type: "action" }>;
@@ -78,6 +78,16 @@ interface Props {
 /** Remembers whether the person last picked themselves (the profile choice is kept apart). */
 const DECIDER_KEY = "testing-assistant.decider";
 
+/**
+ * The decider default last put in the picker. The picker starts on the default once per page load
+ * (and again when it changes in Settings); after that the pick stays across tests.
+ */
+let appliedDeciderDefault: string | undefined;
+const newDeciderDefault = (settings: PublicSettings) => {
+  const d = deciderDefault(settings);
+  return d !== appliedDeciderDefault ? d : undefined;
+};
+
 export function Chat(props: Props) {
   const { testId, settings, models, activeRun } = props;
   const [runs, setRuns] = useState<RunMeta[]>([]);
@@ -88,18 +98,35 @@ export function Chat(props: Props) {
   /** What the run is busy with right now (live only, never saved). */
   const [activity, setActivity] = useState<ActivityEvent | null>(null);
   const [live, setLive] = useState(false);
-  // The picked model profile stays picked across tests and reloads (falls back to the last one run).
-  const [choice, setChoiceState] = useState<string>(() => savedChoice(settings));
+  // The picked model profile stays picked across tests and reloads (falls back to the last one run),
+  // unless Settings → Model profiles names a default for runs.
+  const [choice, setChoiceState] = useState<string>(() => {
+    const d = newDeciderDefault(settings);
+    return d && d !== HUMAN ? d : savedChoice(settings);
+  });
   const setChoice = (k: string) => {
     setChoiceState(k);
     if (k) localStorage.setItem(CHOICE_KEY, k);
   };
   // "Me, in the browser": the person picks each action instead of a model.
-  const [human, setHumanState] = useState(() => localStorage.getItem(DECIDER_KEY) === "human");
+  const [human, setHumanState] = useState(() => {
+    const d = newDeciderDefault(settings);
+    return d ? d === HUMAN : localStorage.getItem(DECIDER_KEY) === "human";
+  });
   const setHuman = (on: boolean) => {
     setHumanState(on);
     localStorage.setItem(DECIDER_KEY, on ? "human" : "ai");
   };
+  // Put a new default in the picker: on the first load, or when it is changed in Settings.
+  useEffect(() => {
+    const d = deciderDefault(settings);
+    if (d === appliedDeciderDefault) return;
+    appliedDeciderDefault = d;
+    if (!d) return;
+    setHuman(d === HUMAN);
+    if (d !== HUMAN) setChoice(d);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings]);
   const [headed, setHeaded] = useState(settings.headed);
   const [starting, setStarting] = useState(false);
   /** The event whose screenshot is open. */

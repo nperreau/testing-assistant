@@ -119,6 +119,8 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, edit
             settings={s}
             profiles={s.profiles}
             onChange={(update) => setS((cur) => ({ ...cur, profiles: update(cur.profiles) }))}
+            defaults={s.defaultProfiles ?? {}}
+            onDefaults={(defaultProfiles) => setS((cur) => ({ ...cur, defaultProfiles }))}
             models={models}
             startAdding={startAdding}
             editProfile={editProfile}

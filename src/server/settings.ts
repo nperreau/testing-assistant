@@ -72,6 +72,12 @@ export const SettingsSchema = z.object({
   /** The models the run pickers offer, in this order. */
   profiles: z.array(ProfileSchema).default([]),
   lastProfileId: z.string().optional(),
+  /**
+   * Where the pickers start. `decider`: the run picker in the chat (a profile id, or "human" for
+   * the person in the browser). `helpers`: the other places a model works for you, such as writing
+   * steps from text. Absent = the last one picked.
+   */
+  defaultProfiles: z.object({ decider: z.string().optional(), helpers: z.string().optional() }).default({}),
   /** Before profiles: the last model run. Only read to make the first profile. */
   lastModel: z.object({ providerId: z.string(), model: z.string() }).optional(),
   json: JsonStrategy.default("auto"),
@@ -190,6 +196,12 @@ export class SettingsStore {
       if (profileIds.has(p.id)) throw new Error(`two model profiles have the id "${p.id}"`);
       profileIds.add(p.id);
     }
+    // A default whose profile was removed goes back to "the last one picked".
+    const { decider, helpers } = s.defaultProfiles;
+    s.defaultProfiles = {
+      ...(decider && (decider === "human" || profileIds.has(decider)) ? { decider } : {}),
+      ...(helpers && profileIds.has(helpers) ? { helpers } : {}),
+    };
     for (const [id, key] of Object.entries(apiKeys)) {
       const p = s.providers.find((x) => x.id === id);
       if (!p || p.kind === "ollama") continue;

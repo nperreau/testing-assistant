@@ -25,6 +25,9 @@ interface Props {
   profiles: Profile[];
   /** Changes the profiles from their latest state (answers from the server arrive later). */
   onChange(update: (profiles: Profile[]) => Profile[]): void;
+  /** Where the pickers start: for runs (the decider) and for the helpers (writing steps from text, …). */
+  defaults: Settings["defaultProfiles"];
+  onDefaults(next: Settings["defaultProfiles"]): void;
   /** The providers' model lists (null while looking). */
   models: ProviderModels[] | null;
   startAdding?: boolean;
@@ -58,7 +61,7 @@ const JSON_LABELS: Record<Settings["json"], string> = {
 
 const SOURCE_TEXT = { server: "reported by the server", test: "seen in a test", you: "set by you" } as const;
 
-export function ModelsPanel({ settings, profiles, onChange, models, startAdding, editProfile, onError }: Props) {
+export function ModelsPanel({ settings, profiles, onChange, defaults, onDefaults, models, startAdding, editProfile, onError }: Props) {
   const [view, setView] = useState<View>(
     startAdding ? { kind: "pick" } : editProfile && profiles.some((p) => p.id === editProfile) ? { kind: "edit", id: editProfile, isNew: false } : { kind: "list" },
   );
@@ -179,6 +182,7 @@ export function ModelsPanel({ settings, profiles, onChange, models, startAdding,
         A model profile is a model from your providers with its own settings; the run picker offers these. Settings left blank use the
         defaults from Model behavior. To try a model two ways (say, with and without reasoning), duplicate its profile.
       </p>
+      {profiles.length > 0 && <DefaultProfiles settings={settings} profiles={profiles} defaults={defaults} onDefaults={onDefaults} />}
       {profiles.length === 0 ? (
         <div className="models-empty">
           <p>No model profiles yet.</p>
@@ -196,6 +200,8 @@ export function ModelsPanel({ settings, profiles, onChange, models, startAdding,
                 <div className="profile-main">
                   <div className="profile-title">
                     <b>{p.name}</b>
+                    {defaults.decider === p.id && <span className="default-tag" title="Runs start on this profile">default for runs</span>}
+                    {defaults.helpers === p.id && <span className="default-tag" title="Writing steps from text starts on this profile">default for writing steps</span>}
                     <span className="muted small">
                       {provider?.name ?? p.providerId} · {p.model}
                     </span>
@@ -227,6 +233,50 @@ export function ModelsPanel({ settings, profiles, onChange, models, startAdding,
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+const LAST_PICKED = "";
+
+/** The two defaults: which profile the run picker starts on, and which the helpers start on. */
+function DefaultProfiles({ settings, profiles, defaults, onDefaults }: { settings: PublicSettings; profiles: Profile[]; defaults: Settings["defaultProfiles"]; onDefaults(next: Settings["defaultProfiles"]): void }) {
+  const has = (id: string | undefined) => !!id && profiles.some((p) => p.id === id);
+  const set = (key: "decider" | "helpers", value: string) => {
+    const { [key]: _, ...rest } = defaults;
+    onDefaults(value === LAST_PICKED ? rest : { ...rest, [key]: value });
+  };
+  const options = profiles.map((p) => {
+    const provider = settings.providers.find((x) => x.id === p.providerId);
+    return (
+      <option key={p.id} value={p.id}>
+        {p.name} ({provider?.name ?? p.providerId})
+      </option>
+    );
+  });
+  return (
+    <div className="default-profiles">
+      <label className="field">
+        <span>Default for runs</span>
+        <select
+          value={defaults.decider === "human" || has(defaults.decider) ? defaults.decider : LAST_PICKED}
+          onChange={(e) => set("decider", e.target.value)}
+          aria-label="Default model profile for runs"
+        >
+          <option value={LAST_PICKED}>The last one picked</option>
+          <option value="human">Me, in the browser</option>
+          {options}
+        </select>
+        <span className="muted small">The model that decides each action when a test runs.</span>
+      </label>
+      <label className="field">
+        <span>Default for writing steps</span>
+        <select value={has(defaults.helpers) ? defaults.helpers : LAST_PICKED} onChange={(e) => set("helpers", e.target.value)} aria-label="Default model profile for writing steps">
+          <option value={LAST_PICKED}>The last one picked</option>
+          {options}
+        </select>
+        <span className="muted small">For “Write steps from text” and the other places a model helps you outside runs.</span>
+      </label>
     </div>
   );
 }

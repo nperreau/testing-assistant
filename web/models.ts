@@ -1,11 +1,15 @@
 /**
  * The model picker's data, shared by the chat and the "write steps from text" dialog: the
- * profiles from Settings → Model profiles. The picked one is remembered in localStorage, so both start on
- * the same one.
+ * profiles from Settings → Model profiles. Each starts on its default from Settings → Model profiles
+ * (the decider for runs, the helpers for the rest); without one, on the last one picked there.
  */
 import type { Profile, ProviderModels, PublicSettings } from "./api.ts";
 
 export const CHOICE_KEY = "testing-assistant.profile";
+/** The last profile picked for writing steps and the other helpers. */
+export const HELPER_CHOICE_KEY = "testing-assistant.helper-profile";
+/** The decider default "human": the person picks each action in the browser. */
+export const HUMAN = "human";
 
 export interface ProfileOption {
   id: string;
@@ -50,6 +54,19 @@ export function profileGroups(models: ProviderModels[] | null, settings: PublicS
 /** The remembered profile, else the last one run. */
 export function savedChoice(settings: PublicSettings): string {
   return localStorage.getItem(CHOICE_KEY) ?? settings.lastProfileId ?? "";
+}
+
+/** The decider default, if it is set and still there: a profile id or HUMAN. */
+export function deciderDefault(settings: PublicSettings): string | undefined {
+  const d = settings.defaultProfiles?.decider;
+  return d && (d === HUMAN || settings.profiles.some((p) => p.id === d)) ? d : undefined;
+}
+
+/** Where the helpers (writing steps from text, …) start: their default, else the last one picked there, else the chat's. */
+export function helperChoice(settings: PublicSettings): string {
+  const d = settings.defaultProfiles?.helpers;
+  if (d && settings.profiles.some((p) => p.id === d)) return d;
+  return localStorage.getItem(HELPER_CHOICE_KEY) ?? savedChoice(settings);
 }
 
 /** The first runnable profile, for when the saved one is gone. */

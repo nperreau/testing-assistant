@@ -579,6 +579,10 @@ details.thought pre {
 .profile-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .profile-title { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .profile-title .muted { overflow-wrap: anywhere; }
+.default-tag { font-size: 11px; border-radius: 999px; padding: 1px 8px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.default-profiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 10px 0 14px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+.default-profiles .field { margin: 0; }
+.default-profiles .field > .muted { margin-top: 4px; }
 .profile-problem { color: var(--warn); }
 .profile-actions { display: flex; gap: 2px; align-items: center; flex: none; }
 .caps { display: flex; gap: 6px; flex-wrap: wrap; }

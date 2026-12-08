@@ -145,6 +145,24 @@ describe("settings from before profiles", () => {
     expect(s.offeredProviders).toEqual(DEFAULT_PROVIDERS.map((p) => p.id));
   });
 
+  test("default profiles for runs and for writing steps are kept apart; a removed profile's default is cleared", () => {
+    const store = new SettingsStore(mkdtempSync(join(tmpdir(), "explorer-profiles-")));
+    const a = profile({ id: "a", name: "A" });
+    const b = profile({ id: "b", name: "B" });
+    store.save({ ...store.get(), profiles: [a, b], defaultProfiles: { decider: "a", helpers: "b" } });
+    expect(new SettingsStore(store.dir).get().defaultProfiles).toEqual({ decider: "a", helpers: "b" });
+
+    store.save({ ...store.get(), profiles: [a], defaultProfiles: { decider: "a", helpers: "b" } });
+    expect(store.get().defaultProfiles).toEqual({ decider: "a" });
+
+    store.save({ ...store.get(), profiles: [], defaultProfiles: { decider: "human", helpers: "a" } });
+    expect(store.get().defaultProfiles).toEqual({ decider: "human" });
+  });
+
+  test("older settings have no default profiles", () => {
+    expect(settings.defaultProfiles).toEqual({});
+  });
+
   test("no last model: no profiles", () => {
     const dir = mkdtempSync(join(tmpdir(), "explorer-profiles-"));
     writeFileSync(join(dir, "ui.json"), JSON.stringify({ providers: DEFAULT_PROVIDERS }));
