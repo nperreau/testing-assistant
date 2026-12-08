@@ -126,6 +126,25 @@ describe("settings from before profiles", () => {
     expect(new SettingsStore(dir).get().profiles).toHaveLength(1);
   });
 
+  test("a built-in provider added since (Strata) is offered once, turned off; removed, it stays removed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "explorer-profiles-"));
+    const before = DEFAULT_PROVIDERS.filter((p) => p.id !== "strata");
+    writeFileSync(join(dir, "ui.json"), JSON.stringify({ providers: before, profiles: [] }));
+    const store = new SettingsStore(dir);
+    expect(store.get().providers.map((p) => p.id)).toEqual([...before.map((p) => p.id), "strata"]);
+    expect(store.get().providers.find((p) => p.id === "strata")).toMatchObject({ enabled: false, endpoint: "http://127.0.0.1:8080/v1" });
+    expect(JSON.parse(readFileSync(join(dir, "ui.json"), "utf8")).offeredProviders).toContain("strata");
+
+    store.save({ ...store.get(), providers: store.get().providers.filter((p) => p.id !== "strata") });
+    expect(new SettingsStore(dir).get().providers.some((p) => p.id === "strata")).toBe(false);
+  });
+
+  test("new settings have every built-in provider, already offered", () => {
+    const s = new SettingsStore(mkdtempSync(join(tmpdir(), "explorer-profiles-"))).get();
+    expect(s.providers.map((p) => p.id)).toEqual(DEFAULT_PROVIDERS.map((p) => p.id));
+    expect(s.offeredProviders).toEqual(DEFAULT_PROVIDERS.map((p) => p.id));
+  });
+
   test("no last model: no profiles", () => {
     const dir = mkdtempSync(join(tmpdir(), "explorer-profiles-"));
     writeFileSync(join(dir, "ui.json"), JSON.stringify({ providers: DEFAULT_PROVIDERS }));

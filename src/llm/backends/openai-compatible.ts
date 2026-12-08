@@ -1,6 +1,6 @@
 /**
  * Transport for any server speaking OpenAI's `/v1/chat/completions`:
- * Ollama, LM Studio, llama.cpp server, vLLM, and hosted APIs (OpenAI, OpenRouter, Groq, …).
+ * Ollama, LM Studio, llama.cpp server, vLLM, Strata, and hosted APIs (OpenAI, OpenRouter, Groq, …).
  *
  * Only transport: no JSON strategy, no validation (see ../decide.ts).
  */
@@ -99,7 +99,7 @@ export class OpenAICompatibleBackend implements ChatBackend {
   private reasoningRefused = false;
   /** Set once the server refused to stream; later replies come whole. */
   private streamingRefused = false;
-  /** Set once the server couldn't say whether the model is loaded (not LM Studio or Ollama). */
+  /** Set once the server couldn't say whether the model is loaded (not LM Studio, Ollama or Strata). */
   private cantTellLoaded = false;
 
   constructor(readonly opts: OpenAICompatibleOptions) {}

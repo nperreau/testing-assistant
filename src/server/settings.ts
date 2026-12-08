@@ -61,6 +61,11 @@ export type Profile = z.infer<typeof ProfileSchema>;
 
 export const SettingsSchema = z.object({
   providers: z.array(ProviderSchema),
+  /**
+   * The built-in providers these settings have been offered. One added to the app later is added
+   * to older settings once; one the user removed stays removed. Older files had the first six.
+   */
+  offeredProviders: z.array(z.string()).default(["ollama", "lmstudio", "llamacpp", "vllm", "openai", "openrouter"]),
   /** The models the run pickers offer, in this order. */
   profiles: z.array(ProfileSchema).default([]),
   lastProfileId: z.string().optional(),
@@ -100,6 +105,7 @@ export const DEFAULT_PROVIDERS: Provider[] = [
   { id: "lmstudio", name: "LM Studio", kind: "openai-compatible", endpoint: "http://localhost:1234/v1", enabled: false },
   { id: "llamacpp", name: "llama.cpp", kind: "openai-compatible", endpoint: "http://localhost:8080/v1", enabled: false },
   { id: "vllm", name: "vLLM", kind: "openai-compatible", endpoint: "http://localhost:8000/v1", enabled: false },
+  { id: "strata", name: "Strata", kind: "openai-compatible", endpoint: "http://127.0.0.1:8080/v1", enabled: false },
   { id: "openai", name: "OpenAI", kind: "openai-compatible", endpoint: "https://api.openai.com/v1", enabled: false, apiKeyEnv: "OPENAI_API_KEY" },
   { id: "openrouter", name: "OpenRouter", kind: "openai-compatible", endpoint: "https://openrouter.ai/api/v1", enabled: false, apiKeyEnv: "OPENROUTER_API_KEY" },
 ];
@@ -129,14 +135,14 @@ export class SettingsStore {
       const raw = JSON.parse(readFileSync(this.file, "utf8")) as { profiles?: unknown };
       const parsed = SettingsSchema.safeParse(raw);
       if (parsed.success) {
-        if (Array.isArray(raw.profiles)) return parsed.data;
+        const offered = offerNewProviders(parsed.data);
         // Settings from before profiles: the last model run becomes the first profile.
-        const s = migrateToProfiles(parsed.data);
-        writeFileSync(this.file, JSON.stringify(s, null, 2) + "\n");
+        const s = Array.isArray(raw.profiles) ? offered : migrateToProfiles(offered);
+        if (s !== parsed.data) writeFileSync(this.file, JSON.stringify(s, null, 2) + "\n");
         return s;
       }
     }
-    return SettingsSchema.parse({ providers: DEFAULT_PROVIDERS });
+    return SettingsSchema.parse({ providers: DEFAULT_PROVIDERS, offeredProviders: DEFAULT_PROVIDERS.map((p) => p.id) });
   }
 
   get(): Settings {
@@ -209,6 +215,17 @@ export class SettingsStore {
   }
 }
 
+/** Built-in providers added to the app since these settings were saved, off until turned on. */
+function offerNewProviders(s: Settings): Settings {
+  const unseen = DEFAULT_PROVIDERS.filter((d) => !s.offeredProviders.includes(d.id));
+  if (unseen.length === 0) return s;
+  return {
+    ...s,
+    providers: [...s.providers, ...unseen.filter((d) => !s.providers.some((p) => p.id === d.id))],
+    offeredProviders: [...s.offeredProviders, ...unseen.map((d) => d.id)],
+  };
+}
+
 function uniqueName(name: string, profiles: Profile[]): string {
   let n = name;
   for (let i = 2; profiles.some((p) => p.name === n); i++) n = `${name} (${i})`;
@@ -268,8 +285,13 @@ export async function listModels(p: Provider, timeoutMs = 4000, apiKey?: string)
     if (res.status === 401 || res.status === 403) throw new Error(key ? "the API key was refused" : "needs an API key");
     if (res.status === 404) throw new Error(`no API at ${base}/models (is this the server's API address?)`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as { data?: { id: string }[] };
-    let models: ProviderModels["models"] = (data.data ?? []).map((m) => ({ id: m.id }));
+    const data = (await res.json()) as { data?: { id: string; status?: { value?: string } }[] };
+    // Strata and llama.cpp's router say per model whether it is in memory ("unloaded" loads on use).
+    let models: ProviderModels["models"] = (data.data ?? []).map((m) => {
+      const state = m.status?.value;
+      const loaded = state === "loaded" ? true : state === "unloaded" ? false : undefined;
+      return { id: m.id, ...(loaded ? { detail: "loaded" } : {}), ...(loaded !== undefined ? { loaded } : {}) };
+    });
 
     // LM Studio also has its own REST API saying which models are loaded and which are embeddings.
     const info = await lmStudioModels(base, headers);
@@ -331,6 +353,16 @@ export function networkError(e: unknown): string {
   return err.cause?.message ? `${err.message} (${err.cause.message})` : err.message;
 }
 
+/** Strata says so in its /health (no key needed). */
+async function isStrata(origin: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(1500) });
+    return res.ok && ((await res.json()) as { service?: string }).service === "strata";
+  } catch {
+    return false;
+  }
+}
+
 async function lmStudioModels(base: string, headers: Record<string, string>): Promise<Map<string, { type?: string; state?: string }> | undefined> {
   try {
     const res = await fetch(`${new URL(base).origin}/api/v0/models`, { headers, signal: AbortSignal.timeout(1500) });
@@ -371,7 +403,8 @@ export async function connectLink(store: SettingsStore, link: string, name?: str
   const u = new URL(norm.endpoint);
   const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
   const lmStudio = u.port === "1234";
-  const fallbackName = `${lmStudio ? "LM Studio" : "API"}${local && lmStudio ? "" : ` (${u.host})`}`;
+  const known = lmStudio ? "LM Studio" : (await isStrata(u.origin)) ? "Strata" : undefined;
+  const fallbackName = `${known ?? "API"}${local && known ? "" : ` (${u.host})`}`;
 
   let id = existing?.id;
   if (!id) {

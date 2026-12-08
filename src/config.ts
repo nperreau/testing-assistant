@@ -27,6 +27,8 @@ export const PROVIDERS = {
   lmstudio: { endpoint: "http://localhost:1234/v1" },
   llamacpp: { endpoint: "http://localhost:8080/v1" },
   vllm: { endpoint: "http://localhost:8000/v1" },
+  /** Strata (github.com/Niko1221/Strata). Its API key is optional: set apiKeyEnv if the server has one. */
+  strata: { endpoint: "http://127.0.0.1:8080/v1" },
   openai: { endpoint: "https://api.openai.com/v1", apiKeyEnv: "OPENAI_API_KEY" },
   openrouter: { endpoint: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY" },
   "openai-compatible": {},

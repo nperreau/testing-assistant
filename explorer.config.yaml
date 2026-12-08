@@ -29,12 +29,19 @@ models:
     backend: ollama
     model: mistral:latest
 
-  # LM Studio, llama.cpp, vLLM, hosted APIs: backend openai-compatible with a provider preset
-  # (lmstudio | llamacpp | vllm | openai | openrouter) or an explicit endpoint.
+  # LM Studio, llama.cpp, vLLM, Strata, hosted APIs: backend openai-compatible with a provider preset
+  # (lmstudio | llamacpp | vllm | strata | openai | openrouter) or an explicit endpoint.
   # lmstudio-qwen:
   #   backend: openai-compatible
   #   provider: lmstudio
   #   model: qwen2.5-7b-instruct
+
+  # Strata (127.0.0.1:8080) serves the one model it was started with.
+  # strata-qwen:
+  #   backend: openai-compatible
+  #   provider: strata
+  #   model: strata               # any name works; /v1/models gives the real id
+  #   apiKeyEnv: STRATA_API_KEY   # only if the server was started with an API key
 
   # Any OpenAI-compatible server, with an explicit endpoint:
   # my-vllm:
