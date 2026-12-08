@@ -278,6 +278,14 @@ textarea { resize: none; width: 100%; overflow: hidden; field-sizing: content; m
 }
 .step-tools { display: flex; opacity: 0; transition: opacity .1s; }
 .step:hover .step-tools, .step:focus-within .step-tools { opacity: 1; }
+.host-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.host-row { display: flex; align-items: center; gap: 6px; position: relative; }
+.host-row input { flex: 1; }
+.host-row.own::after { content: ""; flex: none; width: 28px; }
+.host-row.own input { background: var(--panel-2); color: var(--muted); cursor: default; padding-right: 76px; }
+.host-row.own input::placeholder { color: var(--muted); font-style: italic; }
+.host-tag { position: absolute; right: 44px; font-size: 11px; color: var(--muted); pointer-events: none; }
+.field > .add-host { align-self: flex-start; margin-top: 2px; }
 .vars { width: 100%; border-collapse: collapse; margin: 6px 0; }
 .vars th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 500; padding: 0 6px 4px; }
 .vars td { padding: 3px 6px 3px 0; }

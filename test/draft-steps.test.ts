@@ -82,7 +82,7 @@ describe("applyDraft", () => {
     onStepFailure: "stop",
     translate: true,
     httpAuth: null,
-    allowedDomains: "",
+    allowedDomains: [],
     blockHttp: true,
   };
   const draft = {

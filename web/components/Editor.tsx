@@ -22,14 +22,30 @@ export interface Draft {
   translate: boolean;
   /** Browser sign-in: names of the variables holding the user name and password. */
   httpAuth: { username: string; password: string } | null;
-  /** Hosts the pages may go to besides the site's own, as typed: separated by commas, spaces or new lines. */
-  allowedDomains: string;
+  /** Hosts the pages may go to besides the site's own, one per row as typed (empty rows are dropped on save). */
+  allowedDomains: string[];
   /** Refuse every unencrypted (plain http) request. */
   blockHttp: boolean;
 }
 
-/** The hosts typed into the "also allow" field. */
+/** Hosts in pasted text: separated by commas, spaces or new lines. */
 export const splitDomains = (text: string): string[] => text.split(/[\s,;]+/).filter(Boolean);
+
+/** A typed host as the server will keep it: lower case, and a pasted address cut down to its host. */
+export function normalizeHost(text: string): string {
+  const t = text.trim().toLowerCase();
+  return /^[a-z][a-z0-9+.-]*:\/\//.test(t) && URL.canParse(t) ? new URL(t).hostname : t;
+}
+
+/** The host of the site URL, which the pages may always go to; null while the URL isn't one yet. */
+export function siteHost(baseURL: string): string | null {
+  const t = baseURL.trim();
+  if (!t) return null;
+  for (const url of [t, `http://${t}`]) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url) && URL.canParse(url)) return new URL(url).hostname || null;
+  }
+  return null;
+}
 
 export function draftFromTest(t: TestDto): Draft {
   return {
@@ -40,7 +56,7 @@ export function draftFromTest(t: TestDto): Draft {
     onStepFailure: t.onStepFailure,
     translate: t.translate,
     httpAuth: t.httpAuth,
-    allowedDomains: t.allowedDomains.join(", "),
+    allowedDomains: [...t.allowedDomains],
     blockHttp: t.blockHttp,
   };
 }
@@ -54,7 +70,7 @@ export function draftToSave(d: Draft): SaveTest {
     onStepFailure: d.onStepFailure,
     translate: d.translate,
     httpAuth: d.httpAuth,
-    allowedDomains: splitDomains(d.allowedDomains),
+    allowedDomains: d.allowedDomains.map((h) => h.trim()).filter(Boolean),
     blockHttp: d.blockHttp,
   };
 }
@@ -92,9 +108,88 @@ function AutoGrow(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
 
 /** One line of what the navigation restrictions are, for the collapsed tab. */
 function navigationStatus(d: Draft): string {
-  const hosts = splitDomains(d.allowedDomains).length;
+  const hosts = d.allowedDomains.filter((h) => h.trim()).length;
   const where = hosts ? `Site + ${hosts} other host${hosts > 1 ? "s" : ""}` : "Site's host only";
   return `${where} · ${d.blockHttp ? "http blocked" : "http allowed"}`;
+}
+
+/**
+ * The hosts the pages may go to: first the site URL's own, greyed out because it always is, then the
+ * others, one per row. Enter adds a row, Backspace in an empty one removes it, and a pasted list is
+ * split into rows.
+ */
+function HostList({ baseURL, hosts, onChange }: { baseURL: string; hosts: string[]; onChange(update: (hosts: string[]) => string[]): void }) {
+  const own = siteHost(baseURL);
+  const focusRow = useRef<number | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    if (focusRow.current === null) return;
+    listRef.current?.querySelectorAll<HTMLInputElement>("input:not(:disabled)")[focusRow.current]?.focus();
+    focusRow.current = null;
+  });
+  const insert = (at: number, items: string[] = [""]) => {
+    focusRow.current = at + items.length - 1;
+    onChange((hs) => [...hs.slice(0, at), ...items, ...hs.slice(at)]);
+  };
+  const remove = (i: number, focus: number | null) => {
+    focusRow.current = focus;
+    onChange((hs) => hs.filter((_, j) => j !== i));
+  };
+  return (
+    <div className="field">
+      <span id="allowed-hosts-label">Allowed hosts (add a sign-in page on another address, or a second application)</span>
+      <ul className="host-list" ref={listRef} aria-labelledby="allowed-hosts-label">
+        <li className="host-row own" title="The site URL's host is always allowed">
+          <input value={own ?? ""} placeholder="The site URL's host" disabled aria-label="The site URL's host, always allowed" />
+          <span className="host-tag">Site URL</span>
+        </li>
+        {hosts.map((h, i) => (
+          <li key={i} className="host-row">
+            <input
+              value={h}
+              placeholder="login.example.com or *.example.org"
+              aria-label={`Allowed host ${i + 1}`}
+              spellCheck={false}
+              autoCapitalize="off"
+              onChange={(e) => {
+                const v = e.target.value;
+                onChange((hs) => hs.map((x, j) => (j === i ? v : x)));
+              }}
+              onBlur={(e) => {
+                const v = normalizeHost(e.target.value);
+                if (v !== e.target.value) onChange((hs) => hs.map((x, j) => (j === i ? v : x)));
+              }}
+              onPaste={(e) => {
+                const parts = splitDomains(e.clipboardData.getData("text"));
+                if (parts.length < 2) return;
+                e.preventDefault();
+                // The row keeps what it had, unless it is empty or all of it is being pasted over.
+                const el = e.currentTarget;
+                const keep = h.trim() !== "" && !(el.selectionStart === 0 && el.selectionEnd === h.length);
+                focusRow.current = i + parts.length - (keep ? 0 : 1);
+                onChange((hs) => [...hs.slice(0, i), ...(keep ? [hs[i]!] : []), ...parts.map(normalizeHost), ...hs.slice(i + 1)]);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  insert(i + 1);
+                } else if (e.key === "Backspace" && h === "") {
+                  e.preventDefault();
+                  remove(i, i > 0 ? i - 1 : hosts.length > 1 ? 0 : null);
+                }
+              }}
+            />
+            <button className="icon" title="Remove host" aria-label={`Remove ${h || `host ${i + 1}`}`} onClick={() => remove(i, null)}>
+              ×
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button className="btn ghost add-host" onClick={() => insert(hosts.length)}>
+        + Add host
+      </button>
+    </div>
+  );
 }
 
 /** A settings tab that folds away; whether it is open is remembered across tests and visits. */
@@ -357,15 +452,11 @@ export function Editor({ draft, onChange, dirty, saving, error, advanced, settin
               The pages stay on the site URL's host: a link, a redirect or the AI itself can't take the browser anywhere else, so what is typed into
               a page (passwords included) only goes to the sites named here.
             </p>
-            <label className="field">
-              <span>Also allow these hosts (a sign-in page on another address, a second application)</span>
-              <input
-                value={draft.allowedDomains}
-                onChange={(e) => set({ allowedDomains: e.target.value })}
-                placeholder="login.example.com, *.example.org"
-                aria-label="Also allow these hosts"
-              />
-            </label>
+            <HostList
+              baseURL={draft.baseURL}
+              hosts={draft.allowedDomains}
+              onChange={(fn) => onChange((d) => ({ ...d, allowedDomains: fn(d.allowedDomains) }))}
+            />
             <label className="check">
               <input type="checkbox" checked={draft.blockHttp} onChange={(e) => set({ blockHttp: e.target.checked })} />
               <span>Block unencrypted http: only https requests leave the browser (a site on this computer, like localhost, is never blocked)</span>
