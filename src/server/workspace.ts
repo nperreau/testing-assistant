@@ -38,6 +38,8 @@ export interface TestDto {
   id: string;
   name: string;
   baseURL: string;
+  /** The page opened before the first step: a path on the site, or a full address ("" = none). */
+  startURL: string;
   steps: string[];
   variables: VariableDto[];
   onStepFailure: "stop" | "continue";
@@ -70,6 +72,7 @@ export interface SquashImportResult {
 export const SaveTestSchema = z.object({
   name: z.string().trim().min(1, "give the test a name"),
   baseURL: z.url("the site URL must be a full URL, like http://localhost:3000"),
+  startURL: z.string().trim().default(""),
   steps: z.array(z.string()).transform((s) => s.map((x) => x.trim()).filter(Boolean)).pipe(z.array(z.string()).min(1, "add at least one step")),
   variables: z.array(
     z.object({
@@ -158,6 +161,7 @@ export class Workspace {
       id,
       name: String(raw.name ?? id),
       baseURL: String(raw.baseURL ?? ""),
+      startURL: typeof raw.startURL === "string" ? raw.startURL : "",
       steps: Array.isArray(raw.steps) ? raw.steps.map(String) : [],
       variables: Object.entries(vars).map(([name, spec]) => {
         const value = env[spec?.env ?? name] ?? process.env[spec?.env ?? name];
@@ -230,6 +234,7 @@ export class Workspace {
 
     const raw = existsSync(this.testPath(id)) ? this.raw(id) : {};
     const out: Record<string, unknown> = { name: t.name, baseURL: t.baseURL };
+    if (t.startURL) out.startURL = t.startURL;
     if (t.variables.length) {
       out.variables = Object.fromEntries(t.variables.map((v) => [v.name, v.secret ? { from: "env", secret: true } : { from: "env" }]));
     }
@@ -296,6 +301,7 @@ export class Workspace {
     const oldVars = (raw.variables ?? {}) as Record<string, { secret?: boolean; env?: string }>;
 
     const out: Record<string, unknown> = { name: imp.name, baseURL: existing[0] ? raw.baseURL : baseURL };
+    if (raw.startURL !== undefined) out.startURL = raw.startURL;
     const vars: Record<string, unknown> = Object.fromEntries(
       imp.variables.map((v) => {
         const secret = oldVars[v.name]?.secret ?? v.secret;

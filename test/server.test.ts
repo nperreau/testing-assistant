@@ -215,6 +215,16 @@ describe("tests and settings", () => {
     expect(plain.data.error).toMatch(/is plain http, which the test blocks/);
     expect((await api("PUT", `tests/${id}`, { ...ok.data, variables: vars, baseURL: "http://intranet.example.com", blockHttp: false })).status).toBe(200);
 
+    // The start page: none by default; kept through a save; only on the test's own hosts.
+    expect(ok.data.startURL).toBe("");
+    const start = await api("PUT", `tests/${id}`, { ...ok.data, variables: vars, startURL: " /OpcenterRDnL/ " });
+    expect(start.status).toBe(200);
+    expect(start.data.startURL).toBe("/OpcenterRDnL/");
+    expect(readFileSync(join(wsDir, "my-flow.yaml"), "utf8")).toMatch(/^startURL: \/OpcenterRDnL\/$/m);
+    const away = await api("PUT", `tests/${id}`, { ...start.data, variables: vars, startURL: "https://elsewhere.example.com/" });
+    expect(away.status).toBe(400);
+    expect(away.data.error).toMatch(/start page .* is on elsewhere\.example\.com/);
+
     expect((await api("DELETE", `tests/${id}`)).status).toBe(200);
     expect((await api("GET", `tests/${id}`)).status).toBe(404);
   });

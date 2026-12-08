@@ -164,7 +164,7 @@ describe("in the browser", () => {
         .split("\n")
         .map((l) => JSON.parse(l) as { stepId: string; messages: { content: string }[] })
         .filter((l) => l.stepId === stepId)
-        .map((l) => /^URL: (.*)$/m.exec(l.messages[1]!.content)![1]!);
+        .map((l) => /^URL: (\S*)/m.exec(l.messages[1]!.content)![1]!);
     return {
       ...result,
       rejected: of("rejected").map((e) => e.message),

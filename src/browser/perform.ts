@@ -53,6 +53,19 @@ export async function runSetup(context: BrowserContext, setup: SetupRequest[], b
   }
 }
 
+/**
+ * Opens the test's start page, before the first step. One that can't be opened fails the setup:
+ * it is no step's fault. Waits for the page with the usual limit, even when a person records.
+ */
+export async function openStartPage(ctx: ExecContext, startURL: string, navigationTimeout?: number) {
+  try {
+    await execute({ ...ctx, navigationTimeout }, { id: "start", type: "goto", url: startURL });
+  } catch (e) {
+    if (e instanceof SetupError) throw e;
+    throw new SetupError(`the start page ${startURL} didn't open: ${shortError(e)}`);
+  }
+}
+
 export function resolveUrl(url: string, baseURL: string): string {
   return new URL(url, baseURL.endsWith("/") ? baseURL : `${baseURL}/`).href;
 }

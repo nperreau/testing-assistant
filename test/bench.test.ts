@@ -12,7 +12,7 @@ import { buildMessages, loadSystemPrompt } from "../src/agent/prompt.ts";
 import { loadCase, matchStep, textAgrees, type GoldenStep, type ObservedAction } from "../src/bench/golden.ts";
 import { scoreDecision, type Acceptable } from "../src/bench/reference.ts";
 import { summarizeDecisions, summarizeE2E } from "../src/bench/report.ts";
-import { DEFAULT_POINTS, loadPoints, REFERENCE, runDecisions, runE2E, type ModelSpec } from "../src/bench/run.ts";
+import { DEFAULT_POINTS, loadPoints, RECORD_ORIGIN, REFERENCE, runDecisions, runE2E, type ModelSpec } from "../src/bench/run.ts";
 import { ConfigSchema, createModel, loadConfig } from "../src/config.ts";
 
 const BASE = "http://127.0.0.1:3000";
@@ -130,7 +130,7 @@ describe("decision runner through an OpenAI-compatible server", () => {
     // except it never says "done" in the login case (an over-eager model).
     const system = loadSystemPrompt("v1");
     for (const p of loadPoints(join(import.meta.dirname, "..", DEFAULT_POINTS))) {
-      const user = buildMessages({ system, ...p.input })[1]!.content;
+      const user = buildMessages({ system, site: RECORD_ORIGIN, ...p.input })[1]!.content;
       const a = p.acceptable[0]!;
       const answer =
         a.action === "done"

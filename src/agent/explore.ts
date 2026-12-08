@@ -16,7 +16,7 @@ import { highlightTarget, measure, type Box, type Highlight } from "../browser/h
 import { launchBrowser } from "../browser/launch.ts";
 import { screenshotForModel } from "../browser/model-shot.ts";
 import { LocatorError, synthesizeTarget, textTarget } from "../browser/locators.ts";
-import { execute, live, LoadTimeoutError, runSetup, shortError, VerifyError, type ExecContext } from "../browser/perform.ts";
+import { execute, live, LoadTimeoutError, openStartPage, runSetup, SetupError, shortError, VerifyError, type ExecContext } from "../browser/perform.ts";
 import { RefError, resolveRef } from "../browser/refs.ts";
 import { diff, DEFAULT_SETTLE, hasEffect, navigationWatcher, observe, settle, type SettleOptions } from "../browser/settle.ts";
 import { describe, isInIframe, renderSnapshotWithInfo, takeSnapshot, type Snapshot } from "../browser/snapshot.ts";
@@ -277,6 +277,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     variables: Object.fromEntries(Object.keys(test.file.variables).map((k) => [k, { secret: test.secrets.has(k) }])),
     preconditions: {
       useState: test.file.useState ?? null,
+      ...(test.file.startURL ? { startURL: test.file.startURL } : {}),
       setup: test.file.setup,
       ...(test.file.httpAuth ? { httpAuth: test.file.httpAuth } : {}),
       navigation: { allowedDomains: test.file.allowedDomains, blockHttp: test.file.settings.blockHttp },
@@ -346,6 +347,20 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       ...(human ? { actionTimeout: 0 } : {}),
       policy,
     };
+
+    const startURL = test.file.startURL;
+    if (startURL) {
+      activity("setup", `Opening the start page ${startURL}…`);
+      const nav = navigationWatcher(page);
+      try {
+        await openStartPage(ctx, startURL, opts.navigationTimeout);
+        await settle(page, settleOpts);
+      } finally {
+        nav.stop();
+      }
+      const left = await blockedSince();
+      if (left) throw new SetupError(`the start page ${startURL} didn't open: ${blockedMessage(left, policy)}`);
+    }
 
     let stopped = false;
     /** Steps already dealt with by replaying an earlier run's actions. */
@@ -478,6 +493,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         const input: PromptState = {
           url: snap.url,
           title: snap.title,
+          site: test.file.baseURL,
           stepText: step.text,
           allSteps: trace.steps.map((s) => s.text),
           currentStep: trace.steps.indexOf(step),

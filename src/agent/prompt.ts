@@ -16,6 +16,8 @@ export interface PromptInput {
   system: string;
   url: string;
   title: string;
+  /** The test's site (baseURL): where a goto with a path goes. */
+  site?: string;
   stepText: string;
   /** All step texts of the test and the index of the current one, so the model knows what comes later. */
   allSteps?: string[];
@@ -63,6 +65,18 @@ export const SCREENSHOT_UNAVAILABLE = "No screenshot can be taken of this page. 
 /** Everything about the situation, without the prompt variant's system text and settings. */
 export type PromptState = Omit<PromptInput, "system" | "requireReason" | "screenshot">;
 
+/** What a goto with a path does, shown with the real address: models guess less with an example. */
+export function siteLine(site: string): string {
+  const base = site.endsWith("/") ? site : `${site}/`;
+  const example = URL.canParse("/login", base) ? new URL("/login", base).href : undefined;
+  return `Site: ${site}${example ? ` (a goto with a path opens it on this site: "/login" opens ${example})` : ""}`;
+}
+
+/** The URL line; a blank page is said to be one, so the model doesn't take it for a broken site. */
+export function urlLine(url: string): string {
+  return url === "about:blank" ? "URL: about:blank (an empty page: no site is open yet)" : `URL: ${url}`;
+}
+
 export function buildMessages(p: PromptInput): ChatMessage[] {
   const plan =
     p.allSteps && p.currentStep !== undefined
@@ -77,7 +91,8 @@ export function buildMessages(p: PromptInput): ChatMessage[] {
   // Order matters for small models: the page first, then the state of the current step, then the
   // question. The "is it done already?" check sits right before the answer.
   const parts = [
-    `URL: ${p.url}`,
+    urlLine(p.url),
+    ...(p.site ? [siteLine(p.site)] : []),
     `Title: ${p.title}`,
     "",
     "Page:",

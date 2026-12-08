@@ -77,6 +77,8 @@ export const TraceSchema = z.object({
   variables: z.record(z.string(), z.object({ secret: z.boolean() })),
   preconditions: z.object({
     useState: z.string().nullable(),
+    /** The page opened before the first step, as the test file says (a path is on baseURL). */
+    startURL: z.string().optional(),
     setup: z.array(SetupRequestSchema),
     /** Browser sign-in: names of the variables holding the user name and password. */
     httpAuth: HttpAuthSchema.optional(),

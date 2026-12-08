@@ -65,6 +65,11 @@ export type SquashLink = z.infer<typeof SquashLinkSchema>;
 export const TestFileSchema = z.object({
   name: z.string().min(1),
   baseURL: z.url(),
+  /**
+   * The page the browser opens before the first step, so no step has to be "Go to ...": a path on
+   * the site ("/app/"), or a full address on one of the test's hosts.
+   */
+  startURL: z.string().trim().min(1).optional(),
   variables: z
     .record(
       z.string().regex(VAR_NAME, "variable names: letters, digits, underscore"),
@@ -201,13 +206,19 @@ export function httpAuthProblem(file: Pick<TestFile, "httpAuth" | "variables">):
  * What's wrong with where the test itself goes, if anything: its own site and its setup requests
  * must pass the rules its pages are held to.
  */
-export function navigationProblem(file: Pick<TestFile, "baseURL" | "allowedDomains" | "settings" | "setup">): string | undefined {
+export function navigationProblem(file: Pick<TestFile, "baseURL" | "startURL" | "allowedDomains" | "settings" | "setup">): string | undefined {
   const base = new URL(file.baseURL);
   if (base.protocol !== "http:" && base.protocol !== "https:") return `baseURL must be an http or https address, not ${base.protocol}`;
   const policy = navigationPolicy(file.baseURL, file.allowedDomains, file.settings.blockHttp);
   const plainHttp = (u: URL) => policy.blockHttp && u.protocol === "http:" && !isLoopback(u.hostname);
   if (plainHttp(base)) {
     return `the site ${file.baseURL} is plain http, which the test blocks: use its https address, or turn off "Block unencrypted http" (settings.blockHttp: false)`;
+  }
+  if (file.startURL) {
+    const u = URL.canParse(file.startURL, base) ? new URL(file.startURL, file.baseURL.endsWith("/") ? file.baseURL : `${file.baseURL}/`) : undefined;
+    if (!u || (u.protocol !== "http:" && u.protocol !== "https:")) return `the start page ${file.startURL} must be a path on the site, like /app/, or an http or https address`;
+    if (plainHttp(u)) return `the start page ${file.startURL} is plain http, which the test blocks (settings.blockHttp)`;
+    if (!hostAllowed(policy, u.hostname)) return `the start page ${file.startURL} is on ${u.hostname}, which is not one of the test's sites: add it under allowedDomains`;
   }
   for (const r of file.setup) {
     // Placeholders stand for values: only an address written out can be checked here.

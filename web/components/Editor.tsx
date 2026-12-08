@@ -15,6 +15,8 @@ export interface DraftVariable {
 export interface Draft {
   name: string;
   baseURL: string;
+  /** The page opened before the first step ("" = none: the browser starts blank). */
+  startURL: string;
   steps: string[];
   variables: DraftVariable[];
   onStepFailure: "stop" | "continue";
@@ -37,6 +39,15 @@ export function normalizeHost(text: string): string {
   return /^[a-z][a-z0-9+.-]*:\/\//.test(t) && URL.canParse(t) ? new URL(t).hostname : t;
 }
 
+/** The address the start page opens on, or null while the site URL or the start page isn't one. */
+export function startAddress(baseURL: string, startURL: string): string | null {
+  const start = startURL.trim();
+  const base = baseURL.trim();
+  if (!start || !URL.canParse(base)) return null;
+  const u = URL.canParse(start, base.endsWith("/") ? base : `${base}/`) ? new URL(start, base.endsWith("/") ? base : `${base}/`) : null;
+  return u && (u.protocol === "http:" || u.protocol === "https:") ? u.href : null;
+}
+
 /** The host of the site URL, which the pages may always go to; null while the URL isn't one yet. */
 export function siteHost(baseURL: string): string | null {
   const t = baseURL.trim();
@@ -51,6 +62,7 @@ export function draftFromTest(t: TestDto): Draft {
   return {
     name: t.name,
     baseURL: t.baseURL,
+    startURL: t.startURL,
     steps: t.steps.length ? t.steps : [""],
     variables: t.variables.map((v) => ({ name: v.name, secret: v.secret, stored: v.value, hasValue: v.hasValue })),
     onStepFailure: t.onStepFailure,
@@ -65,6 +77,7 @@ export function draftToSave(d: Draft): SaveTest {
   return {
     name: d.name,
     baseURL: d.baseURL,
+    startURL: d.startURL.trim(),
     steps: d.steps,
     variables: d.variables.map((v) => ({ name: v.name, secret: v.secret, value: v.edit })),
     onStepFailure: d.onStepFailure,
@@ -287,6 +300,22 @@ export function Editor({ draft, onChange, dirty, saving, error, advanced, settin
         <label className="field">
           <span>Site URL</span>
           <input value={draft.baseURL} onChange={(e) => set({ baseURL: e.target.value })} placeholder="http://localhost:3000" />
+        </label>
+        <label className="field">
+          <span>Start page</span>
+          <input
+            value={draft.startURL}
+            onChange={(e) => set({ startURL: e.target.value })}
+            placeholder="Optional: a path on the site, like /app/"
+            aria-describedby="start-page-hint"
+          />
+          <small id="start-page-hint" className="muted small">
+            {draft.startURL.trim()
+              ? startAddress(draft.baseURL, draft.startURL)
+                ? `Opened before step 1: ${startAddress(draft.baseURL, draft.startURL)}`
+                : "Not an address: a path like /app/, or a full https:// address"
+              : "Opened before step 1, so the steps don't need a \"Go to\" first. Empty: the browser starts on a blank page."}
+          </small>
         </label>
 
         <div className="section-head">

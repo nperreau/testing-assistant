@@ -77,6 +77,7 @@ describe("applyDraft", () => {
   const base: Draft = {
     name: "Login",
     baseURL: "http://127.0.0.1:3000",
+    startURL: "",
     steps: ["Go to /login"],
     variables: [{ name: "EMAIL", secret: false, hasValue: true, stored: "a@x.com" }],
     onStepFailure: "stop",

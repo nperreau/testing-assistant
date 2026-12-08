@@ -6,7 +6,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Browser } from "playwright";
 import { blockedMessage, guardContext, navigationPolicy, pageBlocked } from "../browser/guard.ts";
-import { execute, runSetup, shortError, type ExecContext } from "../browser/perform.ts";
+import { execute, openStartPage, runSetup, shortError, type ExecContext } from "../browser/perform.ts";
 import { navigationWatcher, settle, DEFAULT_SETTLE, type SettleOptions } from "../browser/settle.ts";
 import type { Redactor } from "../redact.ts";
 import { httpCredentials } from "../testfile.ts";
@@ -50,6 +50,20 @@ export async function replay(trace: Trace, opts: ReplayOptions): Promise<ReplayR
   let current = "setup";
   try {
     await runSetup(context, trace.preconditions.setup, baseURL, opts.values);
+    const startURL = trace.preconditions.startURL;
+    if (startURL) {
+      current = "start page";
+      const nav = navigationWatcher(page);
+      try {
+        await openStartPage(ctx, startURL, opts.navigationTimeout);
+        await settle(page, opts.settle ?? DEFAULT_SETTLE);
+      } finally {
+        nav.stop();
+      }
+      await guard.idle();
+      const stopped = pageBlocked(guard.take());
+      if (stopped) throw new Error(blockedMessage(stopped, policy));
+    }
     for (const step of trace.steps) {
       if (step.status === "not-run") continue;
       for (const action of step.actions) {

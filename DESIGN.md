@@ -60,15 +60,25 @@ steps:
 ```yaml
 name: Edit profile
 baseURL: http://localhost:3000
+startURL: /profile                        # optional: opened before the first step
 useState: .auth/user.json                 # optional: start already logged in
 steps:
-  - Go to /profile
   - Change the display name to "Alice"
   - Verify the text "Profile saved" is visible
 ```
 
 - Each step gets a stable id (`s1`, `s2`, …). The step text is the unit of review (and later of healing).
 - `{{VAR}}` placeholders stay as placeholders everywhere: in the prompt, in the model's output and in the trace. Only the harness substitutes real values, at the moment it acts.
+
+### Start page
+
+`startURL` is the page the browser opens before the first step, so the steps don't need to begin with a "Go to". It is a path on the site (`/OpcenterRDnL/`), resolved against `baseURL` when the test runs (so it follows `--base-url`), or a full address on one of the test's hosts; the navigation restrictions apply to it like to a `goto`. Without it the browser starts on `about:blank` and the first step opens the site.
+
+It is kept apart from `baseURL` on purpose. `baseURL` says where the site is (the allowed host, the sign-in's origin, what a path means), the start page where this test begins. Folding the two together would put an app's folder into `baseURL`, where a path with a leading slash drops it again (`/login` against `https://host/app/` is `https://host/login`), and every test would load a page first, even those whose first step goes elsewhere.
+
+It opens after the setup requests, in the exploration (before an earlier run's actions are replayed on a resume) and in the replay. A start page that doesn't open stops the run as a setup failure, not as a failed step. The trace records it under `preconditions.startURL`, outside the steps, so step `s1` keeps its own actions.
+
+The model's prompt shows the site with what a path means on it (`Site: https://host/ (a goto with a path opens it on this site: "/login" opens https://host/login)`), and says when the page is still `about:blank`, so it doesn't have to guess where a relative `goto` goes.
 
 ### Preconditions: saved login state
 
@@ -415,7 +425,7 @@ Because names come from Playwright's own snapshot, role locators should match on
   "status": "complete",
   "baseURL": "http://localhost:3000",
   "variables": { "EMAIL": { "secret": false }, "PASSWORD": { "secret": true } },
-  "preconditions": { "useState": null },
+  "preconditions": { "useState": null, "startURL": "/login" },
   "saveState": ".auth/user.json",
   "meta": { "createdAt": "2026-12-02T14:00:00Z", "model": "qwen-7b", "promptVariant": "v1",
             "tool": "0.1.0", "playwright": "1.65.2" },

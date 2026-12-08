@@ -178,6 +178,37 @@ steps:
   });
 });
 
+describe("start page", () => {
+  const yaml = (startURL: string) => `
+name: Intranet from its start page
+baseURL: http://127.0.0.1:3000
+startURL: ${startURL}
+variables:
+  SITE_USERNAME: { from: env }
+  SITE_PASSWORD: { from: env, secret: true }
+httpAuth: { username: SITE_USERNAME, password: SITE_PASSWORD }
+steps:
+  - Check that it says "Signed in as alice"
+`;
+  const decisions = { steps: { s1: [{ action: "assert", kind: "visible", expected: "Signed in as alice" }, { action: "done" }] } };
+
+  test("opens before the first step, in the exploration and the replay, without being one of its actions", async () => {
+    const { y, d } = writeCase("start-page", yaml("/intranet"), decisions);
+    writeFileSync(join(tmp, ".env"), "SITE_USERNAME=alice\nSITE_PASSWORD=hunter2\n");
+    const r = await run(y, d);
+    expect(r.trace.steps[0]).toMatchObject({ status: "passed" });
+    expect(r.trace.steps[0]!.actions.map((a) => a.type)).toEqual(["assert"]);
+    expect(r.trace.preconditions.startURL).toBe("/intranet");
+    expect(r.trace.replay).toEqual({ passed: true });
+  });
+
+  test("a start page on another host is refused when the test is loaded", () => {
+    const y = join(tmp, "start-elsewhere.yaml");
+    writeFileSync(y, yaml("https://elsewhere.example.com/"));
+    expect(() => loadTest(y)).toThrow(/start page https:\/\/elsewhere\.example\.com\/ is on elsewhere\.example\.com/);
+  });
+});
+
 describe("failures", () => {
   const yaml = (onStepFailure: string) => `
 name: Failing

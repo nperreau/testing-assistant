@@ -267,7 +267,8 @@ const safe = (s: string) => s.replace(/[^a-zA-Z0-9._-]+/g, "_");
 // ======================= decision points =======================
 
 export const DEFAULT_POINTS = "bench/decisions/points.jsonl";
-const RECORD_ORIGIN = "http://127.0.0.1:3000";
+/** The fixture site's address in recorded points (its real port changes on every start). */
+export const RECORD_ORIGIN = "http://127.0.0.1:3000";
 
 /** Runs the reference model on every case and writes the decision points (site origin normalised). */
 export async function recordPoints(
@@ -335,7 +336,8 @@ export async function runDecisions(points: DecisionPoint[], opts: CommonOptions 
       let n = 0;
       for (let run = 1; run <= opts.runs; run++) {
         for (const p of points) {
-          const messages = buildMessages({ system, requireReason, ...p.input });
+          // Points recorded before the prompt showed the site don't have it: it was the fixture site.
+          const messages = buildMessages({ system, requireReason, site: RECORD_ORIGIN, ...p.input });
           const expected = p.acceptable.length === 1 && p.acceptable[0]!.action === "done" ? "done" : "action";
           const base = { model: spec.label, prompt, requireReason, case: p.case, stepId: p.stepId, index: p.index, expected } as const;
           const emptySnap = { url: p.input.url, title: p.input.title, roots: [], byRef: new Map() };
