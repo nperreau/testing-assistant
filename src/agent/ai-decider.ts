@@ -81,6 +81,7 @@ export class AiDecider implements Decider {
     const attempts: DecisionAttempt[] = [];
     let usage: TokenUsage | undefined;
     let latencyMs = 0;
+    let askedForScreenshot: "sent" | "unavailable" | undefined;
     const log = (extra: { decision?: Decision; error?: string }) =>
       hooks.log({ model: this.id, promptVariant: this.promptVariant, messages: withoutImageData(messages), attempts, latencyMs, usage, ...extra });
     const decided = (failed?: boolean) => {
@@ -96,6 +97,7 @@ export class AiDecider implements Decider {
         ...(usage ? { usage } : {}),
         ...(reasoning ? { reasoning: reasoning.slice(0, 20_000) } : {}),
         ...(failed ? { failed } : {}),
+        ...(askedForScreenshot ? { askedForScreenshot } : {}),
       });
     };
 
@@ -151,6 +153,7 @@ export class AiDecider implements Decider {
         hooks.activity("reading", "Taking a screenshot for the model…");
         const image = this.model.imagesRefused ? undefined : await hooks.screenshot();
         if (!image) this.noShot(hooks);
+        askedForScreenshot = image ? "sent" : "unavailable";
         messages = [
           ...messages,
           { role: "assistant", content: attempts.at(-1)?.raw ?? JSON.stringify(decision) },

@@ -777,6 +777,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
     shown.add(d.decision);
     return (
       <>
+        {d.askedForScreenshot && <ScreenshotAsked got={d.askedForScreenshot} />}
         <TokenChip usage={d.usage} />
         {d.reasoning && <Thought text={d.reasoning} tokens={d.usage?.reasoningTokens} />}
       </>
@@ -1263,6 +1264,28 @@ function usageText(u: Usage | undefined): string {
   const p = u.promptTokens === undefined ? "? (not reported)" : num(u.promptTokens);
   const c = u.completionTokens === undefined ? "? (not reported)" : num(u.completionTokens);
   return `${p} prompt tokens · ${c} answer tokens${u.reasoningTokens ? ` (${num(u.reasoningTokens)} reasoning)` : ""}`;
+}
+
+/** A small camera: the model asked to see the page before deciding. */
+function ScreenshotAsked({ got }: { got: "sent" | "unavailable" }) {
+  const title =
+    got === "sent"
+      ? "The model asked for a screenshot of the page, and got one before answering"
+      : "The model asked for a screenshot of the page, but none could be taken: it answered from the page text";
+  return (
+    <span className={`chip shot-asked${got === "unavailable" ? " warn" : ""}`} title={title} aria-label={title} role="img">
+      <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+        <path
+          d="M5.5 3 4.6 4.5H3A1.5 1.5 0 0 0 1.5 6v6A1.5 1.5 0 0 0 3 13.5h10a1.5 1.5 0 0 0 1.5-1.5V6A1.5 1.5 0 0 0 13 4.5h-1.6L10.5 3z"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.3"
+          strokeLinejoin="round"
+        />
+        <circle cx="8" cy="8.8" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      </svg>
+    </span>
+  );
 }
 
 /** Tokens one model call used, as a small chip. */

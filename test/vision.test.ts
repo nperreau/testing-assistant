@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { startSite, type RunningSite } from "../bench/site/server.ts";
 import { DecisionSchema } from "../src/agent/actions.schema.ts";
 import { AiDecider } from "../src/agent/ai-decider.ts";
-import { explore } from "../src/agent/explore.ts";
+import { explore, type ExploreEvent } from "../src/agent/explore.ts";
 import { launchBrowser } from "../src/browser/launch.ts";
 import { screenshotForModel } from "../src/browser/model-shot.ts";
 import { ConfigSchema, createModel, loadConfig } from "../src/config.ts";
@@ -255,7 +255,9 @@ describe("runs with a vision model", () => {
     });
     const m = createModel({ provider: "openai-compatible", endpoint: `${endpoint}/v1`, model: "fake-vl", json: "prompt-only" }, ConfigSchema.parse({}));
     const shots = mkdtempSync(join(tmpdir(), "explorer-vision-shots-"));
+    const events: ExploreEvent[] = [];
     const r = await explore({
+      onEvent: (e) => events.push(e),
       test: t,
       decider: new AiDecider(m, { screenshots }),
       channel: loadConfig().browser.channel,
@@ -263,7 +265,7 @@ describe("runs with a vision model", () => {
       screenshotDir: shots,
     });
     const log = readFileSync(r.logPath, "utf8").trim().split("\n");
-    return { r, shots, log };
+    return { r, shots, log, events };
   }
 
   test("always: every decision gets a screenshot; the log names its file and holds no picture data", async () => {
@@ -296,7 +298,7 @@ describe("runs with a vision model", () => {
       }
       return { content: JSON.stringify(login(promptOf(q))) };
     };
-    const { r, shots, log } = await run("on-request");
+    const { r, shots, log, events } = await run("on-request");
     expect(r.trace.status).toBe("complete");
     expect(promptOf(requests[0]!)).toContain('you may reply {"action":"screenshot"}');
     // Offered again right after the question, as the prompt's last line.
@@ -317,5 +319,8 @@ describe("runs with a vision model", () => {
     expect(first.attempts).toHaveLength(2);
     expect(existsSync(join(shots, "decision-0.jpg"))).toBe(true);
     expect(r.trace.steps[0]!.actions[0]).toMatchObject({ type: "goto" });
+    // The chat marks the decision where the model asked to see the page, and only that one.
+    const decided = events.filter((e): e is Extract<ExploreEvent, { type: "decided" }> => e.type === "decided");
+    expect(decided.filter((e) => e.askedForScreenshot).map((e) => [e.decision, e.askedForScreenshot])).toEqual([[0, "sent"]]);
   });
 });

@@ -83,6 +83,8 @@ export type ExploreEvent =
       /** The model's reasoning text, when it reasoned. */
       reasoning?: string;
       failed?: boolean;
+      /** The model asked to see the page ({"action":"screenshot"}): whether it got the picture. */
+      askedForScreenshot?: "sent" | "unavailable";
     }
   | {
       type: "action";
