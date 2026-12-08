@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { OllamaBackend } from "./llm/backends/ollama.ts";
-import { OpenAICompatibleBackend } from "./llm/backends/openai-compatible.ts";
+import { DEFAULT_LOAD_TIMEOUT_MS, OpenAICompatibleBackend } from "./llm/backends/openai-compatible.ts";
 import { ScriptedModel } from "./llm/backends/scripted.ts";
 import { JsonStrategy, LlmDecisionModel } from "./llm/decide.ts";
 import type { DecisionModel, Reasoning } from "./llm/types.ts";
@@ -41,6 +41,8 @@ const LlmSettings = {
   temperature: z.number().nullable().default(0),
   maxTokens: z.number().int().positive().default(1024),
   timeoutMs: z.number().int().positive().default(120_000),
+  /** Extra time a request gets when the model has to load first (big local models take minutes). */
+  loadTimeoutMs: z.number().int().positive().default(DEFAULT_LOAD_TIMEOUT_MS),
   maxRetries: z.number().int().min(0).default(2),
   requireReason: z.boolean().optional(),
   /** Reasoning models: "on" or "off" (absent = the model's default). */
@@ -109,6 +111,7 @@ export interface ModelSelection {
   temperature?: number | null;
   maxTokens?: number;
   timeoutMs?: number;
+  loadTimeoutMs?: number;
   contextLength?: number;
   reasoning?: Reasoning;
 }
@@ -167,6 +170,7 @@ function buildLlm(
       temperature: sel.temperature !== undefined ? sel.temperature : entry.temperature,
       maxTokens: sel.maxTokens ?? entry.maxTokens,
       timeoutMs: sel.timeoutMs ?? entry.timeoutMs,
+      loadTimeoutMs: sel.loadTimeoutMs ?? entry.loadTimeoutMs,
       contextLength: sel.contextLength ?? entry.contextLength,
       extraOptions: entry.extraBody,
       reasoning,
@@ -190,6 +194,7 @@ function buildLlm(
     temperature: sel.temperature !== undefined ? sel.temperature : entry.temperature,
     maxTokens: sel.maxTokens ?? entry.maxTokens,
     timeoutMs: sel.timeoutMs ?? entry.timeoutMs,
+    loadTimeoutMs: sel.loadTimeoutMs ?? entry.loadTimeoutMs,
     extraBody: entry.extraBody,
     reasoning,
     onWarning: opts.onWarning,

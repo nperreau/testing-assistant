@@ -17,6 +17,8 @@ export interface OpenAICompatibleOptions {
   temperature: number | null;
   maxTokens: number;
   timeoutMs: number;
+  /** Added to `timeoutMs` when the model has to load first (or may be loading), ms. Default DEFAULT_LOAD_TIMEOUT_MS. */
+  loadTimeoutMs?: number;
   /** Extra fields merged into the request body (server-specific options). */
   extraBody?: Record<string, unknown>;
   /** Turn reasoning on or off (absent = leave it to the model). */
@@ -67,6 +69,18 @@ export interface ChatBackend {
   chat(messages: ChatMessage[], responseFormat?: ResponseFormat, onDelta?: OnDelta, signal?: AbortSignal): Promise<ChatReply>;
   /** Whether the model is in the server's memory (false: the next call loads it first). Undefined when the server can't tell. */
   loaded?(signal?: AbortSignal): Promise<boolean | undefined>;
+}
+
+/** How long a model may take to load on top of the request's own limit: big local models can take minutes. */
+export const DEFAULT_LOAD_TIMEOUT_MS = 600_000;
+
+/** "did not answer within …", saying how much of the limit was for loading the model. */
+export function timeoutText(timeoutMs: number, limitMs: number): string {
+  const loading = limitMs - timeoutMs;
+  return loading > 0
+    ? `did not answer within ${limitMs / 1000} s (${loading / 1000} s to load the model, then ${timeoutMs / 1000} s to answer; ` +
+        `raise loadTimeoutMs if the model is just slow to load, timeoutMs if it is slow to answer)`
+    : `did not answer within ${timeoutMs / 1000} s (raise timeoutMs if the model is just slow)`;
 }
 
 /** The request's own time limit, plus the caller's cancel signal if any. */
@@ -130,11 +144,19 @@ export class OpenAICompatibleBackend implements ChatBackend {
     }
   }
 
-  private timeoutError(): ProviderError {
-    return new ProviderError(
-      `${this.opts.model} at ${this.opts.endpoint} did not answer within ${this.opts.timeoutMs / 1000} s ` +
-        `(raise timeoutMs if the model is just slow)`,
-    );
+  private timeoutError(limitMs: number): ProviderError {
+    return new ProviderError(`${this.opts.model} at ${this.opts.endpoint} ${timeoutText(this.opts.timeoutMs, limitMs)}`);
+  }
+
+  /**
+   * The request's time limit: longer when the model isn't in memory (it loads first), or when a
+   * local server is too busy to say (busy loading it?). Hosted APIs and servers that can't tell
+   * get the plain limit.
+   */
+  private async limitMs(signal?: AbortSignal): Promise<number> {
+    const loaded = await this.loaded(signal);
+    const mayLoad = loaded === false || (loaded === undefined && !this.cantTellLoaded);
+    return this.opts.timeoutMs + (mayLoad ? (this.opts.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS) : 0);
   }
 
   private async send(
@@ -160,18 +182,19 @@ export class OpenAICompatibleBackend implements ChatBackend {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (this.opts.apiKey) headers.authorization = `Bearer ${this.opts.apiKey}`;
 
+    const limit = await this.limitMs(signal);
     let res: Response;
     try {
       res = await fetch(this.url, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: requestSignal(this.opts.timeoutMs, signal),
+        signal: requestSignal(limit, signal),
       });
     } catch (e) {
       const err = e as Error & { cause?: { code?: string } };
       if (isAbort(e, signal)) throw e;
-      if (err.name === "TimeoutError") throw this.timeoutError();
+      if (err.name === "TimeoutError") throw this.timeoutError(limit);
       throw new ProviderError(
         `cannot reach ${this.opts.endpoint} (${err.cause?.code ?? err.message}). Is the server running?`,
       );
@@ -179,11 +202,11 @@ export class OpenAICompatibleBackend implements ChatBackend {
 
     // A server that ignores `stream` answers with plain JSON, handled below.
     if (onDelta && res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream")) {
-      return this.readStream(res, onDelta);
+      return this.readStream(res, onDelta, limit);
     }
 
     const text = await res.text().catch((e: Error) => {
-      throw e.name === "TimeoutError" ? this.timeoutError() : e;
+      throw e.name === "TimeoutError" ? this.timeoutError(limit) : e;
     });
     if (res.status === 401 || res.status === 403) {
       throw new ProviderError(`${this.opts.endpoint} refused the credentials (HTTP ${res.status}). Check the API key.`);
@@ -215,7 +238,7 @@ export class OpenAICompatibleBackend implements ChatBackend {
   }
 
   /** Server-sent events: `data: {chunk}` lines, then `data: [DONE]`. Token counts come in the last chunk. */
-  private async readStream(res: Response, onDelta: OnDelta): Promise<ChatReply> {
+  private async readStream(res: Response, onDelta: OnDelta, limit: number): Promise<ChatReply> {
     let content = "";
     let reasoning = "";
     let finish: string | null | undefined;
@@ -249,7 +272,7 @@ export class OpenAICompatibleBackend implements ChatBackend {
         if (chunk.usage) usage = chunk.usage;
       }
     } catch (e) {
-      if ((e as Error).name === "TimeoutError") throw this.timeoutError();
+      if ((e as Error).name === "TimeoutError") throw this.timeoutError(limit);
       throw e;
     }
     return reply(content, reasoning, finish, usage);

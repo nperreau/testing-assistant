@@ -45,6 +45,7 @@ models:
   #   temperature: 0
   #   maxTokens: 1024
   #   timeoutMs: 120000
+  #   loadTimeoutMs: 600000      # added to timeoutMs when the model has to load first
   #   maxRetries: 2
   #   requireReason: true
 

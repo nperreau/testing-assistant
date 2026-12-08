@@ -59,6 +59,7 @@ Model options (override the config entry):
   --max-tokens N          default 1024
   --reasoning on|off      reasoning models: think before answering (default: the model's own)
   --timeout-ms N          per request, default 120000
+  --load-timeout-ms N     added when the model has to load first, default 600000
   --context-length N      Ollama only: context window per request (num_ctx), default 8192`;
 
 const MODEL_OPTIONS = {
@@ -70,6 +71,7 @@ const MODEL_OPTIONS = {
   temperature: { type: "string" },
   "max-tokens": { type: "string" },
   "timeout-ms": { type: "string" },
+  "load-timeout-ms": { type: "string" },
   "context-length": { type: "string" },
   reasoning: { type: "string" },
 } as const;
@@ -92,6 +94,7 @@ function modelSelection(o: Record<string, string | boolean | undefined>): ModelS
     temperature: o.temperature === "none" ? null : num("temperature"),
     maxTokens: num("max-tokens"),
     timeoutMs: num("timeout-ms"),
+    loadTimeoutMs: num("load-timeout-ms"),
     contextLength: num("context-length"),
     reasoning: reasoningFlag(str("reasoning")),
   };

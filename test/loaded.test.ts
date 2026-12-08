@@ -5,7 +5,9 @@ import { OllamaBackend } from "../src/llm/backends/ollama.ts";
 import { OpenAICompatibleBackend } from "../src/llm/backends/openai-compatible.ts";
 import { localLoaded } from "../src/llm/loaded.ts";
 
-/** A fake local server: Ollama's /api/ps or LM Studio's /api/v0/models/{id}. */
+const CHAT_DELAY_MS = 600;
+
+/** A fake local server: Ollama's /api/ps or LM Studio's /api/v0/models/{id}, and their chat calls. */
 let server: Server;
 let root: string;
 let asked: string[] = [];
@@ -13,6 +15,12 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     asked.push(req.url!);
     res.setHeader("content-type", "application/json");
+    // Chat calls answer after CHAT_DELAY_MS, like a model that takes a while.
+    if (req.method === "POST") {
+      req.resume();
+      const reply = req.url === "/api/chat" ? { message: { content: "ok" }, done: true } : { choices: [{ message: { content: "ok" } }] };
+      return void setTimeout(() => res.end(JSON.stringify(reply)), CHAT_DELAY_MS);
+    }
     if (req.url === "/api/ps") return res.end(JSON.stringify({ models: [{ name: "qwen3:latest", model: "qwen3:latest" }] }));
     if (req.url === "/api/v0/models/warm-model") return res.end(JSON.stringify({ id: "warm-model", state: "loaded" }));
     if (req.url === "/api/v0/models/cold-model") return res.end(JSON.stringify({ id: "cold-model", state: "not-loaded" }));
@@ -79,5 +87,30 @@ describe("is the model loaded", () => {
     await new Promise<void>((r) => up.listen(port, "127.0.0.1", r));
     expect(await b.loaded()).toBe(true);
     up.close();
+  });
+});
+
+describe("a model that has to load gets more time", () => {
+  const chat = [{ role: "user" as const, content: "hi" }];
+  // Each answer takes 600 ms: past timeoutMs (300), within timeoutMs + loadTimeoutMs (1300).
+  const opts = { temperature: 0, maxTokens: 10, timeoutMs: 300, loadTimeoutMs: 1000 };
+
+  test("LM Studio: a model not in memory answers within the extra time; a loaded one doesn't get it", async () => {
+    const cold = new OpenAICompatibleBackend({ endpoint: `${root}/v1`, model: "cold-model", ...opts });
+    expect((await cold.chat(chat)).content).toBe("ok");
+    const warm = new OpenAICompatibleBackend({ endpoint: `${root}/v1`, model: "warm-model", ...opts });
+    await expect(warm.chat(chat)).rejects.toThrow("did not answer within 0.3 s (raise timeoutMs");
+  });
+
+  test("Ollama: the same", async () => {
+    const cold = new OllamaBackend({ endpoint: root, model: "llama3.2", contextLength: 4096, ...opts });
+    expect((await cold.chat(chat)).content).toBe("ok");
+    const warm = new OllamaBackend({ endpoint: root, model: "qwen3", contextLength: 4096, ...opts });
+    await expect(warm.chat(chat)).rejects.toThrow("did not answer within 0.3 s (raise timeoutMs");
+  });
+
+  test("the error says how much of the time was for loading", async () => {
+    const cold = new OpenAICompatibleBackend({ endpoint: `${root}/v1`, model: "cold-model", ...opts, loadTimeoutMs: 100 });
+    await expect(cold.chat(chat)).rejects.toThrow("did not answer within 0.4 s (0.1 s to load the model, then 0.3 s to answer");
   });
 });

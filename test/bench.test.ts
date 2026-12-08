@@ -147,6 +147,8 @@ describe("decision runner through an OpenAI-compatible server", () => {
       answers.set(user, JSON.stringify(answer));
     }
     server = createServer((req, res) => {
+      // Only chat calls: "is the model loaded?" checks get what any other server would say.
+      if (req.method !== "POST") return void res.writeHead(404).end();
       let data = "";
       req.on("data", (c) => (data += c));
       req.on("end", () => {

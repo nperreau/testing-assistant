@@ -8,7 +8,7 @@
  */
 import type { ChatMessage, Reasoning } from "../types.ts";
 import { ollamaLoaded } from "../loaded.ts";
-import { HttpError, isAbort, lines, ProviderError, refusesReasoning, requestSignal, type ChatBackend, type ChatReply, type OnDelta, type ResponseFormat } from "./openai-compatible.ts";
+import { DEFAULT_LOAD_TIMEOUT_MS, HttpError, isAbort, lines, ProviderError, refusesReasoning, requestSignal, timeoutText, type ChatBackend, type ChatReply, type OnDelta, type ResponseFormat } from "./openai-compatible.ts";
 
 interface OllamaChunk {
   message?: { content?: string; thinking?: string };
@@ -26,6 +26,8 @@ export interface OllamaOptions {
   temperature: number | null;
   maxTokens: number;
   timeoutMs: number;
+  /** Added to `timeoutMs` when the model has to load first (or may be loading), ms. Default DEFAULT_LOAD_TIMEOUT_MS. */
+  loadTimeoutMs?: number;
   /** Context window per request (num_ctx). */
   contextLength: number;
   extraOptions?: Record<string, unknown>;
@@ -65,8 +67,14 @@ export class OllamaBackend implements ChatBackend {
     }
   }
 
-  private timeoutError(): ProviderError {
-    return new ProviderError(`${this.opts.model} did not answer within ${this.opts.timeoutMs / 1000} s (raise timeoutMs if the model is just slow)`);
+  private timeoutError(limitMs: number): ProviderError {
+    return new ProviderError(`${this.opts.model} ${timeoutText(this.opts.timeoutMs, limitMs)}`);
+  }
+
+  /** The request's time limit: longer unless Ollama says the model is already in memory. */
+  private async limitMs(signal?: AbortSignal): Promise<number> {
+    const loaded = await this.loaded(signal).catch(() => undefined); // no answer in time: busy loading?
+    return this.opts.timeoutMs + (loaded === true ? 0 : (this.opts.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS));
   }
 
   private async send(
@@ -87,23 +95,24 @@ export class OllamaBackend implements ChatBackend {
     if (responseFormat?.type === "json_schema") body.format = responseFormat.json_schema.schema;
     else if (responseFormat?.type === "json_object") body.format = "json";
 
+    const limit = await this.limitMs(signal);
     let res: Response;
     try {
       res = await fetch(this.url, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: requestSignal(this.opts.timeoutMs, signal),
+        signal: requestSignal(limit, signal),
       });
     } catch (e) {
       const err = e as Error & { cause?: { code?: string } };
       if (isAbort(e, signal)) throw e;
-      if (err.name === "TimeoutError") throw this.timeoutError();
+      if (err.name === "TimeoutError") throw this.timeoutError(limit);
       throw new ProviderError(`cannot reach Ollama at ${this.opts.endpoint} (${err.cause?.code ?? err.message}). Is it running?`);
     }
-    if (onDelta && res.ok) return this.done(await this.readStream(res, onDelta));
+    if (onDelta && res.ok) return this.done(await this.readStream(res, onDelta, limit));
     const text = await res.text().catch((e: Error) => {
-      throw e.name === "TimeoutError" ? this.timeoutError() : e;
+      throw e.name === "TimeoutError" ? this.timeoutError(limit) : e;
     });
     if (res.status === 404) {
       throw new ProviderError(`Ollama has no model "${this.opts.model}" (${text.slice(0, 200)}). Pull it with: ollama pull ${this.opts.model}`);
@@ -121,7 +130,7 @@ export class OllamaBackend implements ChatBackend {
   }
 
   /** NDJSON: one object per token, then a last one with done: true and the counts. Merged into one. */
-  private async readStream(res: Response, onDelta: OnDelta): Promise<OllamaChunk> {
+  private async readStream(res: Response, onDelta: OnDelta, limit: number): Promise<OllamaChunk> {
     let content = "";
     let thinking = "";
     let last: OllamaChunk = {};
@@ -143,7 +152,7 @@ export class OllamaBackend implements ChatBackend {
         last = chunk;
       }
     } catch (e) {
-      if ((e as Error).name === "TimeoutError") throw this.timeoutError();
+      if ((e as Error).name === "TimeoutError") throw this.timeoutError(limit);
       throw e;
     }
     return { ...last, message: { content, thinking } };

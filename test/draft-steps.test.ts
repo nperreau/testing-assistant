@@ -156,6 +156,8 @@ beforeAll(async () => {
         res.writeHead(200, { "content-type": "application/json" });
         return res.end(JSON.stringify({ data: [{ id: "writer-7b" }] }));
       }
+      // "Is the model loaded?" checks get what any other server would say.
+      if (req.method !== "POST") return void res.writeHead(404).end();
       lastBody = JSON.parse(data);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ choices: [{ message: { content: reply } }], usage: { prompt_tokens: 900, completion_tokens: 50 } }));
