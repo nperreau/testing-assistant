@@ -201,7 +201,7 @@ export function ModelsPanel({ settings, profiles, onChange, defaults, onDefaults
                   <div className="profile-title">
                     <b>{p.name}</b>
                     {defaults.decider === p.id && <span className="default-tag" title="Runs start on this profile">default for runs</span>}
-                    {defaults.helpers === p.id && <span className="default-tag" title="Writing steps from text starts on this profile">default for writing steps</span>}
+                    {defaults.helpers === p.id && <span className="default-tag" title="Writing steps from text and the other AI helpers start on this profile">default for AI helpers</span>}
                     <span className="muted small">
                       {provider?.name ?? p.providerId} · {p.model}
                     </span>
@@ -270,8 +270,8 @@ function DefaultProfiles({ settings, profiles, defaults, onDefaults }: { setting
         <span className="muted small">The model that decides each action when a test runs.</span>
       </label>
       <label className="field">
-        <span>Default for writing steps</span>
-        <select value={has(defaults.helpers) ? defaults.helpers : LAST_PICKED} onChange={(e) => set("helpers", e.target.value)} aria-label="Default model profile for writing steps">
+        <span>Default for AI helpers</span>
+        <select value={has(defaults.helpers) ? defaults.helpers : LAST_PICKED} onChange={(e) => set("helpers", e.target.value)} aria-label="Default model profile for AI helpers">
           <option value={LAST_PICKED}>The last one picked</option>
           {options}
         </select>

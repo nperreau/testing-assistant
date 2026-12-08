@@ -542,6 +542,16 @@ details.thought pre {
 
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .section-head .btn { color: var(--accent); }
+.section-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.step-tips { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.step-tips li { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.step-tips p { margin: 4px 0 8px; }
+.tip-example { display: flex; gap: 8px; align-items: flex-start; padding: 5px 8px; border-radius: 6px; margin-top: 4px; }
+.tip-example > span:first-child { font-weight: 600; width: 1em; flex: none; }
+.tip-example.vague { background: var(--bad-soft); color: var(--bad); }
+.tip-example.better { background: var(--ok-soft); color: var(--ok); }
+.tip-example code { background: none; color: var(--text, inherit); white-space: pre-wrap; }
+.tip-lines { display: flex; flex-direction: column; gap: 2px; }
 .paste-text { field-sizing: fixed; height: min(320px, 40vh); overflow: auto; resize: vertical; font-size: 13px; line-height: 1.5; }
 .draft-row { display: flex; align-items: flex-end; gap: 12px; }
 .draft-row .field { flex: 0 1 380px; }

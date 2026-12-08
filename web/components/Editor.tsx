@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ProviderModels, PublicSettings, SaveTest, TestDto } from "../api.ts";
 import { DraftFromText } from "./DraftFromText.tsx";
+import { StepTips } from "./StepTips.tsx";
 
 export interface DraftVariable {
   name: string;
@@ -245,6 +246,7 @@ interface Props {
 
 export function Editor({ draft, onChange, dirty, saving, error, advanced, settings, models, onSave, onDelete }: Props) {
   const [fromText, setFromText] = useState(false);
+  const [tips, setTips] = useState(false);
   const set = (patch: Partial<Draft>) => onChange((d) => ({ ...d, ...patch }));
   const setSteps = (fn: (steps: string[]) => string[]) => onChange((d) => ({ ...d, steps: fn(d.steps) }));
   const setVars = (fn: (vars: DraftVariable[]) => DraftVariable[]) => onChange((d) => ({ ...d, variables: fn(d.variables) }));
@@ -320,9 +322,14 @@ export function Editor({ draft, onChange, dirty, saving, error, advanced, settin
 
         <div className="section-head">
           <h3>Steps</h3>
-          <button className="btn ghost small" onClick={() => setFromText(true)} title="Paste a test case, user story or notes and let the AI write the steps">
-            Write steps from text…
-          </button>
+          <div className="section-actions">
+            <button className="btn ghost small" onClick={() => setTips(true)} title="How to write steps the AI follows well">
+              💡 Tips
+            </button>
+            <button className="btn ghost small" onClick={() => setFromText(true)} title="Paste a test case, user story or notes and let the AI write the steps">
+              Write steps from text…
+            </button>
+          </div>
         </div>
         <p className="muted small">
           Describe what a person would do, one step per line. Use <code>{"{{NAME}}"}</code> for values such as emails and passwords.
@@ -535,6 +542,7 @@ export function Editor({ draft, onChange, dirty, saving, error, advanced, settin
       {fromText && (
         <DraftFromText draft={draft} settings={settings} models={models} onApply={(next) => onChange(() => next)} onClose={() => setFromText(false)} />
       )}
+      {tips && <StepTips onClose={() => setTips(false)} />}
     </section>
   );
 }
