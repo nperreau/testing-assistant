@@ -148,6 +148,57 @@ export function isInIframe(node: SnapNode): boolean {
   return ancestors(node).some((a) => a.role === "iframe");
 }
 
+/** How far an iframe's page starts inside the iframe's box: its border plus its padding. */
+export type FrameInsets = Map<string, { x: number; y: number }>;
+
+/**
+ * Playwright gives the boxes of an iframe's contents in that iframe's own coordinates (its top-left
+ * corner is 0,0). Moves them onto the main page by adding where each iframe's page starts, nested
+ * iframes included. Inside an iframe without a box nothing is known about where things are, so
+ * those boxes are dropped (the node then counts as where its nearest boxed ancestor is).
+ */
+export function placeFrameBoxes(roots: SnapNode[], insets: FrameInsets): void {
+  const place = (nodes: SnapNode[], dx: number, dy: number, known: boolean): void => {
+    for (const n of nodes) {
+      // Where the node is in the coordinates it came with: those of the frame it is in.
+      const own = n.box && { ...n.box };
+      if (n.box) {
+        if (known) n.box = { ...n.box, x: n.box.x + dx, y: n.box.y + dy };
+        else delete n.box;
+      }
+      if (n.role === "iframe") {
+        const inset = (n.ref && insets.get(n.ref)) || { x: 0, y: 0 };
+        if (own && known) place(n.children, dx + own.x + inset.x, dy + own.y + inset.y, true);
+        else place(n.children, 0, 0, false);
+      } else {
+        place(n.children, dx, dy, known);
+      }
+    }
+  };
+  place(roots, 0, 0, true);
+}
+
+async function frameInsets(page: Page, roots: SnapNode[]): Promise<FrameInsets> {
+  const insets: FrameInsets = new Map();
+  const frames = [...walk(roots)].filter((n) => n.role === "iframe" && n.ref && n.box);
+  await Promise.all(
+    frames.map(async (n) => {
+      const inset = await refLocator(page, n.ref!)
+        .evaluate(
+          (el) => {
+            const cs = getComputedStyle(el);
+            return { x: el.clientLeft + parseFloat(cs.paddingLeft), y: el.clientTop + parseFloat(cs.paddingTop) };
+          },
+          undefined,
+          { timeout: 2000 },
+        )
+        .catch(() => undefined);
+      if (inset && Number.isFinite(inset.x) && Number.isFinite(inset.y)) insets.set(n.ref!, inset);
+    }),
+  );
+  return insets;
+}
+
 /** `button "Sign in"`, used for fingerprints, observed diffs and messages. */
 export function describe(node: Pick<SnapNode, "role" | "name" | "value">): string {
   const label = node.name ?? (node.value && node.value.length <= 60 ? node.value : undefined);
@@ -169,6 +220,7 @@ export async function takeSnapshot(page: Page, redactor: Redactor): Promise<Snap
 
   const yaml = await page.ariaSnapshot({ mode: "ai", boxes: true });
   const roots = parseAriaSnapshot(yaml);
+  placeFrameBoxes(roots, await frameInsets(page, roots));
 
   // The AI snapshot doesn't say whether a dialog is modal. A cookie banner with role="dialog"
   // must not hide the page, so ask the DOM: native modal <dialog>, aria-modal="true", or a page
@@ -250,13 +302,18 @@ function renderLines(nodes: SnapNode[], opts: RenderOptions, depth: number, keep
 /**
  * Nodes without a box (text runs) are where their nearest boxed ancestor is. Treating them as
  * always visible would keep every off-screen paragraph that contains text, i.e. most of a long page.
+ * Inside an iframe, only what is within the iframe's box shows (the rest is scrolled away in it).
  */
 function inViewport(n: SnapNode, vp: { width: number; height: number }): boolean {
   let b: SnapNode | undefined = n;
   while (b && !b.box) b = b.parent;
   if (!b?.box) return true;
+  const overlaps = (r: NonNullable<SnapNode["box"]>, x: number, y: number, w: number, h: number) =>
+    r.y < y + h && r.y + r.h > y && r.x < x + w && r.x + r.w > x;
   const box = b.box;
-  return box.y < vp.height && box.y + box.h > 0 && box.x < vp.width && box.x + box.w > 0;
+  if (!overlaps(box, 0, 0, vp.width, vp.height)) return false;
+  for (const a of ancestors(b)) if (a.role === "iframe" && a.box && !overlaps(box, a.box.x, a.box.y, a.box.w, a.box.h)) return false;
+  return true;
 }
 
 /** How much of the page the model did not get. */

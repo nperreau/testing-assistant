@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe as d, expect, test } from "vitest";
-import { ancestors, indexByRef, parseAriaSnapshot, parseHead, renderSnapshot, renderSnapshotWithInfo, walk, type Snapshot } from "../src/browser/snapshot.ts";
+import { ancestors, indexByRef, parseAriaSnapshot, parseHead, placeFrameBoxes, renderSnapshot, renderSnapshotWithInfo, walk, type Snapshot } from "../src/browser/snapshot.ts";
 import { Redactor } from "../src/redact.ts";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -93,6 +93,45 @@ d("renderSnapshot", () => {
     const s = { url: "http://x", title: "t", roots, byRef: indexByRef(roots) };
     const out = renderSnapshot(s, { compact: true, maxTokens: 20, viewport: { width: 1280, height: 720 } });
     expect(out).toContain("On screen");
+    expect(out).not.toContain("Far below");
+  });
+
+  test("iframe contents are moved onto the page, nested iframes too", () => {
+    const roots = parseAriaSnapshot(`
+- iframe [ref=e1] [box=700,150,300,200]:
+  - button "Outer" [ref=f1e1] [box=10,10,100,30]
+  - iframe [ref=f1e2] [box=20,50,200,100]:
+    - button "Inner" [ref=f2e1] [box=5,5,50,20]
+- iframe [ref=e2]:
+  - button "Nowhere" [ref=f3e1] [box=0,0,10,10]
+`);
+    placeFrameBoxes(roots, new Map([["e1", { x: 2, y: 3 }], ["f1e2", { x: 1, y: 1 }]]));
+    const byRef = indexByRef(roots);
+    expect(byRef.get("e1")!.box).toEqual({ x: 700, y: 150, w: 300, h: 200 });
+    expect(byRef.get("f1e1")!.box).toEqual({ x: 712, y: 163, w: 100, h: 30 });
+    expect(byRef.get("f1e2")!.box).toEqual({ x: 722, y: 203, w: 200, h: 100 });
+    expect(byRef.get("f2e1")!.box).toEqual({ x: 728, y: 209, w: 50, h: 20 });
+    // An iframe without a box: where its contents are is unknown.
+    expect(byRef.get("f3e1")!.box).toBeUndefined();
+  });
+
+  test("iframe contents count as visible only where the iframe shows them", () => {
+    const roots = parseAriaSnapshot(`
+- main [ref=e1] [box=0,0,1280,3000]:
+  - paragraph [ref=e2] [box=0,10,1280,20]:
+    - text: On screen
+  - iframe [ref=e3] [box=0,100,600,300]:
+    - button "In view" [ref=f1e1] [box=10,10,80,20]
+    - button "Scrolled away in the iframe" [ref=f1e2] [box=10,500,80,20]
+  - iframe [ref=e4] [box=0,2000,600,300]:
+    - button "Far below" [ref=f2e1] [box=10,10,80,20]
+`);
+    placeFrameBoxes(roots, new Map());
+    const s = { url: "http://x", title: "t", roots, byRef: indexByRef(roots) };
+    const out = renderSnapshot(s, { compact: true, maxTokens: 30, viewport: { width: 1280, height: 720 } });
+    expect(out).toContain("Only elements in the visible part");
+    expect(out).toContain('button "In view"');
+    expect(out).not.toContain("Scrolled away");
     expect(out).not.toContain("Far below");
   });
 
