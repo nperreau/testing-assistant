@@ -441,7 +441,7 @@ export function Chat(props: Props) {
         <Modal title={`What the model saw (decision ${prompt.n + 1})`} onClose={() => setPrompt(null)} wide>
           {prompt.error && <p className="error-text">{prompt.error}</p>}
           {!prompt.entry && !prompt.error && <p className="muted">Loading…</p>}
-          {prompt.entry && <PromptView entry={prompt.entry} />}
+          {prompt.entry && <PromptView entry={prompt.entry} shotUrl={(f) => (runId ? api.shotUrl(testId, runId, f) : undefined)} />}
         </Modal>
       )}
     </section>
@@ -663,6 +663,7 @@ function profileSummary(p: NonNullable<RunMeta["profile"]>): string {
     `JSON output ${p.json}`,
     ...(p.contextLength ? [`context ${p.contextLength}`] : []),
     ...(p.requireReason ? ["asks for a reason"] : []),
+    ...(p.screenshots ? [`screenshots ${p.screenshots === "always" ? "always" : "when it asks"}`] : []),
   ].join("\n");
 }
 
@@ -676,9 +677,35 @@ function runLabel(r: RunMeta): string {
   return `${r.model} · ${timeAgo(r.startedAt)} · ${res}`;
 }
 
-function PromptView({ entry }: { entry: DecisionLogEntry }) {
-  const user = entry.messages.find((m) => m.role === "user")?.content ?? "";
+type LoggedMessage = DecisionLogEntry["messages"][number];
+
+/** The screenshots that went with a message, as the model got them (secrets masked). */
+function MessageImages({ m, shotUrl }: { m: LoggedMessage; shotUrl: (file: string) => string | undefined }) {
+  if (!m.images?.length) return null;
+  return (
+    <div className="prompt-images">
+      {m.images.map((img, i) => {
+        const url = img.file ? shotUrl(img.file) : undefined;
+        return url ? (
+          <a key={i} href={url} target="_blank" rel="noreferrer" title="The screenshot sent with this message (open full size)">
+            <img src={url} alt="Screenshot sent to the model" />
+          </a>
+        ) : (
+          <p key={i} className="muted small">
+            (a screenshot was sent; it wasn't saved)
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function PromptView({ entry, shotUrl }: { entry: DecisionLogEntry; shotUrl: (file: string) => string | undefined }) {
+  const firstUser = entry.messages.findIndex((m) => m.role === "user");
+  const user = entry.messages[firstUser];
   const system = entry.messages.find((m) => m.role === "system")?.content ?? "";
+  // After the prompt: the model asked to see the page, and got a screenshot.
+  const followUps = firstUser >= 0 ? entry.messages.slice(firstUser + 1) : [];
   return (
     <div className="prompt-view">
       <details>
@@ -686,7 +713,15 @@ function PromptView({ entry }: { entry: DecisionLogEntry }) {
         <pre>{system}</pre>
       </details>
       <h4>Prompt</h4>
-      <pre>{user}</pre>
+      <pre>{user?.content ?? ""}</pre>
+      {user && <MessageImages m={user} shotUrl={shotUrl} />}
+      {followUps.map((m, i) => (
+        <div key={i}>
+          <h4>{m.role === "assistant" ? "The model asked to see the page" : "Then"}</h4>
+          <pre>{m.content}</pre>
+          <MessageImages m={m} shotUrl={shotUrl} />
+        </div>
+      ))}
       <h4>Answer{entry.attempts.length > 1 ? `s (${entry.attempts.length} attempts)` : ""}</h4>
       {entry.attempts.map((a, i) => (
         <div key={i}>

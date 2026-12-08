@@ -430,6 +430,8 @@ details.thought pre {
 .prompt-view pre { background: var(--code-bg); padding: 12px; border-radius: 8px; white-space: pre-wrap; max-height: 420px; overflow: auto; margin: 0 0 8px; }
 .prompt-view pre.bad { outline: 1px solid var(--bad); }
 .prompt-view summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
+.prompt-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+.prompt-images img { display: block; max-width: 100%; max-height: 360px; border: 1px solid var(--border); border-radius: 8px; }
 
 /* connect dialog */
 .connect { display: flex; flex-direction: column; gap: 4px; }

@@ -14,6 +14,7 @@ import type { Locator, Page } from "playwright";
 import { BlockedError, blockedAdvice, blockedMessage, guardContext, navigationPolicy, pageBlocked, type Blocked } from "../browser/guard.ts";
 import { highlightTarget, measure, type Box, type Highlight } from "../browser/highlight.ts";
 import { launchBrowser } from "../browser/launch.ts";
+import { screenshotForModel } from "../browser/model-shot.ts";
 import { LocatorError, synthesizeTarget, textTarget } from "../browser/locators.ts";
 import { execute, live, LoadTimeoutError, runSetup, shortError, VerifyError, type ExecContext } from "../browser/perform.ts";
 import { RefError, resolveRef } from "../browser/refs.ts";
@@ -493,6 +494,8 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           log: (entry) => log.write({ ts: new Date().toISOString(), runId, stepId: step.id, turn, ...entry }),
           modelCall,
           snapshot: () => takeSnapshot(page, redactor),
+          // One per decision at most: named after it, so the decision log can point to it.
+          screenshot: () => screenshotForModel(page, redactor, opts.screenshotDir, `decision-${decisionIndex}`),
           removeAction: (index) => {
             const [removed] = step.actions.splice(index, 1);
             if (!removed) return undefined;

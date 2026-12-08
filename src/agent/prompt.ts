@@ -34,14 +34,31 @@ export interface PromptInput {
   /** The step may use another language or wording than the page: say so right under the step. */
   translate?: boolean;
   requireReason?: boolean;
+  /**
+   * Vision models: "attached" = a screenshot of the page goes with this message (the caller adds
+   * it); "on-request" = the model may ask for one. Absent: no screenshots.
+   */
+  screenshot?: "attached" | "on-request";
 }
 
 export const TRANSLATE_NOTE =
   "The step may name things in another language or with other words than the page. " +
   "Find the element on the page that matches; to check a text, use the element's ref or the text exactly as the page shows it, not the step's words.";
 
+export const SCREENSHOT_ATTACHED_NOTE =
+  "The attached screenshot shows the visible part of the page. Use it to see what the page looks like; act only on refs from the page text above. " +
+  "Grey boxes on it hide secret values.";
+
+export const SCREENSHOT_ON_REQUEST_NOTE =
+  'If the page text is not enough to decide (icons without names, pictures, where things are on screen), you may reply {"action":"screenshot"} ' +
+  "once to see the visible part of the page first.";
+
+/** The follow-up to {"action":"screenshot"}, with the picture (or without it, when none could be taken). */
+export const SCREENSHOT_REPLY = "Here is the screenshot of the visible part of the page. Act only on refs from the page text. Reply with the next action (one JSON object).";
+export const SCREENSHOT_UNAVAILABLE = "No screenshot can be taken of this page. Reply with the next action from the page text (one JSON object).";
+
 /** Everything about the situation, without the prompt variant's system text and settings. */
-export type PromptState = Omit<PromptInput, "system" | "requireReason">;
+export type PromptState = Omit<PromptInput, "system" | "requireReason" | "screenshot">;
 
 export function buildMessages(p: PromptInput): ChatMessage[] {
   const plan =
@@ -63,6 +80,7 @@ export function buildMessages(p: PromptInput): ChatMessage[] {
     "Page:",
     p.snapshot,
     "",
+    ...(p.screenshot === "attached" ? [SCREENSHOT_ATTACHED_NOTE, ""] : p.screenshot === "on-request" ? [SCREENSHOT_ON_REQUEST_NOTE, ""] : []),
     ...plan,
     `Variables: ${p.variables.length ? p.variables.map((v) => `{{${v}}}`).join(", ") : "none"}`,
     `Last error: ${p.lastError ?? "none"}`,

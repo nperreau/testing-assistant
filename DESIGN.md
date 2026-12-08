@@ -292,6 +292,17 @@ Optional `reason` field (first in the schema, ≤ 1 sentence). With `requireReas
 - **Assertions come only from step text.** The prompt says: use `assert` only when the step asks to check or verify something. Observed effects of actions are recorded (§9) but never become assertions on their own.
 - Prompt variants are versioned files (`prompts/v1.md`, …) so they can be benchmarked like models.
 
+### Screenshots (vision models)
+
+Only for a profile whose model is known to have vision (from its server, a live test or set by hand), and only if its "Send screenshots" setting isn't off (`--screenshots` on the CLI). The page text stays the model's only way to act: refs come from the snapshot, the screenshot only helps it understand the page (icons without names, pictures, layout).
+
+- **always**: every decision's user message carries a JPEG of the visible part of the page, with a line saying so and that it should act only on refs from the page text.
+- **on request** ("When it asks"): the prompt says the model may reply `{"action":"screenshot"}` once. The AI decider answers that itself: it takes the shot, appends the model's reply and a user message with the picture, and asks again with the normal schema (no second request possible). It is never a decision of the test: `LookingDecisionSchema` is a decider-local schema, and the explorer only ever sees the final action. Two model calls, one decision: one decision-log line with both exchanges and all attempts.
+- **The picture is kept apart from the text**: `ChatMessage.images` (base64 + the file name), so every text-only use of a message is unchanged. Each backend maps it: OpenAI-compatible → `content` as a list of parts with an `image_url` data URL; Ollama → `images: [base64]`; Anthropic → a base64 `image` block before the text. The system prompt and its cache breakpoint are unchanged.
+- **Secrets are masked in the pixels**, since the Redactor can't touch them: before the shot, every frame (open shadow roots included) tags password fields with a value, fields whose value or placeholder holds a redacted string, and elements whose own text holds one; Playwright's `mask` paints them grey, and the tags are removed. Fails closed: if a frame can't be checked or the shot fails, the decision goes without one (one warning per run). Text drawn in a canvas or an image can't be found.
+- **Saved and logged by name**: the shot is `shots/decision-<n>.jpg`; the decision log keeps `{mediaType, file}` without the data, and "What the model saw" shows it.
+- **A server that refuses pictures** (a 400/422 about images on a request that had some): one warning, the same attempt again without them, and none sent for the rest of the run. Checked before the JSON-format step-down, whose test an "image format" error would also match.
+
 ## 7. The explorer loop
 
 ```
@@ -624,7 +635,7 @@ browser (React)  ──HTTP + SSE──►  src/server/  ──function calls─
 
 **API.** `GET /api/state`, `GET /api/models` (asks every enabled provider: Ollama `/api/tags`, others `/models`), `POST /api/providers/check`, `PUT /api/settings`, `GET|POST /api/tests`, `GET|PUT|DELETE /api/tests/:id`, `GET|POST /api/tests/:id/runs`, `POST …/runs/:run/stop`, `GET …/runs/:run/events` (Server-Sent Events: past events, then live), `…/trace`, `…/shots/:file`, `…/decisions/:n`. One run at a time (409 otherwise).
 
-**Security.** Listens on `127.0.0.1` only. Requests whose `Host` isn't `127.0.0.1:<port>`/`localhost:<port>` are refused (DNS rebinding). Every `/api` call needs a random per-session token that is embedded in the page (header, or `?token=` for SSE and images); other sites can't read the page, so they can't get it. Writes must be `application/json`. Ids are validated against path tricks. Screenshots stay on this computer; note that they show the page as rendered, so a secret typed into a field that doesn't mask it would be visible in them.
+**Security.** Listens on `127.0.0.1` only. Requests whose `Host` isn't `127.0.0.1:<port>`/`localhost:<port>` are refused (DNS rebinding). Every `/api` call needs a random per-session token that is embedded in the page (header, or `?token=` for SSE and images); other sites can't read the page, so they can't get it. Writes must be `application/json`. Ids are validated against path tricks. Screenshots stay on this computer; note that they show the page as rendered, so a secret typed into a field that doesn't mask it would be visible in them. Those sent to a vision model are different: secrets are masked on them first (§6, Screenshots).
 
 **Models from an API link.** `POST /api/providers/connect {url, name?, apiKey?}` takes a pasted link (`localhost:1234`, `…/v1`, `…/v1/chat/completions`, LM Studio's `…/api/v0/…`, or `…/v1/models/<id>` which also preselects that model), normalises it to the OpenAI-compatible base (`src/llm/endpoint.ts`), falls back to `<origin>/v1` if the exact path doesn't answer, checks `/models`, and saves it as a provider (reusing one with the same endpoint). For LM Studio, its `/api/v0/models` adds which models are loaded (listed first) and hides embedding models. Endpoints typed in the settings are normalised the same way. The `auto` JSON strategy now steps down only when the server's 400 is about the format option, not e.g. a prompt longer than LM Studio's loaded context.
 

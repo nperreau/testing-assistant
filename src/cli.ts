@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { AiDecider } from "./agent/ai-decider.ts";
+import { AiDecider, type ScreenshotMode } from "./agent/ai-decider.ts";
 import type { Decider } from "./agent/decider.ts";
 import { explore, type ExploreEvent, type ExploreResult } from "./agent/explore.ts";
 import { launchBrowser } from "./browser/launch.ts";
@@ -59,6 +59,7 @@ Model options (override the config entry):
   --temperature N         default 0; "none" to not send one
   --max-tokens N          default 1024
   --reasoning on|off      reasoning models: think before answering (default: the model's own)
+  --screenshots MODE      vision models: off (default) | on-request | always: send a screenshot of the page
   --timeout-ms N          per request, default 120000
   --load-timeout-ms N     added when the model has to load first, default 600000
   --context-length N      Ollama only: context window per request (num_ctx), default 8192`;
@@ -75,6 +76,7 @@ const MODEL_OPTIONS = {
   "load-timeout-ms": { type: "string" },
   "context-length": { type: "string" },
   reasoning: { type: "string" },
+  screenshots: { type: "string" },
 } as const;
 
 function modelSelection(o: Record<string, string | boolean | undefined>): ModelSelection {
@@ -105,6 +107,12 @@ function reasoningFlag(v: string | undefined): "on" | "off" | undefined {
   if (v === undefined || v === "default") return undefined;
   if (v === "on" || v === "off") return v;
   throw new UsageError("--reasoning must be on, off or default");
+}
+
+function screenshotsFlag(v: unknown): ScreenshotMode | undefined {
+  if (v === undefined) return undefined;
+  if (v === "off" || v === "on-request" || v === "always") return v;
+  throw new UsageError("--screenshots must be off, on-request or always");
 }
 
 const warn = (m: string) => console.log(` ! ${m}`);
@@ -193,6 +201,7 @@ async function cmdExplore(args: string[]) {
     decider = new AiDecider(model, {
       promptVariant: config.promptVariant,
       requireReason: model.requireReason ?? config.requireReason,
+      screenshots: screenshotsFlag(o.screenshots),
     });
   }
 

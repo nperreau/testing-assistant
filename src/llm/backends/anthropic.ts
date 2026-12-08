@@ -9,7 +9,8 @@
  *   - reasoning is `thinking`: on = adaptive with summaries shown, off = disabled (refused by models
  *     whose thinking can't be turned off: dropped once with a warning, like on other servers);
  *   - a safety refusal (`stop_reason: "refusal"`) fails the step at once instead of being retried;
- *   - prompt caching (on unless turned off): a cache breakpoint on the system prompt.
+ *   - prompt caching (on unless turned off): a cache breakpoint on the system prompt;
+ *   - pictures (screenshots for vision models) are base64 image blocks before the message's text.
  *
  * Credentials: the key given, else whatever the SDK finds itself (ANTHROPIC_API_KEY, or the
  * profile `ant auth login` stored).
@@ -71,6 +72,19 @@ export function anthropicErrorText(e: unknown): string {
   return (e as Error)?.message ?? String(e);
 }
 
+/** A message in the Messages API's format: pictures as base64 image blocks, before the text they go with. */
+export function anthropicMessage(m: ChatMessage): Anthropic.MessageParam {
+  const role = m.role as "user" | "assistant";
+  if (!m.images?.length) return { role, content: m.content };
+  return {
+    role,
+    content: [
+      ...m.images.map((i) => ({ type: "image" as const, source: { type: "base64" as const, media_type: i.mediaType, data: i.data } })),
+      { type: "text" as const, text: m.content },
+    ],
+  };
+}
+
 export class AnthropicBackend implements ChatBackend {
   private readonly client: Anthropic;
   /** Set once the model refused the thinking switch; later requests go without it. */
@@ -104,7 +118,7 @@ export class AnthropicBackend implements ChatBackend {
     const params: Anthropic.MessageCreateParamsNonStreaming = {
       model: this.opts.model,
       max_tokens: this.opts.maxTokens,
-      messages: messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+      messages: messages.filter((m) => m.role !== "system").map(anthropicMessage),
     };
     if (system) {
       params.system = this.opts.promptCaching === false ? system : [{ type: "text", text: system, cache_control: { type: "ephemeral" } }];

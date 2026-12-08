@@ -14,7 +14,9 @@ import { HttpError, type ChatBackend, type ResponseFormat } from "./backends/ope
 import { extractJson, JsonExtractError } from "./json.ts";
 import {
   addUsage,
+  hasImages,
   ModelError,
+  withoutImages,
   type ChatMessage,
   type DecisionAttempt,
   type DecisionModel,
@@ -96,6 +98,8 @@ export class LlmDecisionModel implements DecisionModel {
   }
 
   private warnedTruncation = false;
+  /** Set once the server refused a request for its pictures; later requests go without them. */
+  private refusedImages = false;
   private warnedCutOff = false;
   private warnedIgnoredOff = false;
 
@@ -135,6 +139,11 @@ export class LlmDecisionModel implements DecisionModel {
           "Raise the server's context length (Ollama: set OLLAMA_CONTEXT_LENGTH, e.g. 16384, and restart it).",
       );
     }
+  }
+
+  /** The server refused pictures (the model can't see, whatever it was said to do): don't send any more. */
+  get imagesRefused(): boolean {
+    return this.refusedImages;
   }
 
   /** The strategy currently in use (after any `auto` step-downs). */
@@ -181,7 +190,7 @@ export class LlmDecisionModel implements DecisionModel {
   ): Promise<{ value: T; attempts: DecisionAttempt[]; latencyMs: number; usage?: TokenUsage }> {
     const started = Date.now();
     const attempts: DecisionAttempt[] = [];
-    let messages = initial;
+    let messages = this.refusedImages ? withoutImages(initial) : initial;
     // Stays undefined while the server reports nothing: "unknown", not zero.
     let usage: TokenUsage | undefined;
 
@@ -202,6 +211,19 @@ export class LlmDecisionModel implements DecisionModel {
           signal,
         );
       } catch (e) {
+        // A server or model that can't take pictures (a text model, llama.cpp without its
+        // projector): go on without them rather than fail every step. Checked before the format
+        // step-down, whose test the same error text ("image format …") could match.
+        const aboutImages = e instanceof HttpError && /image|vision|multimodal|modalit|mmproj/i.test(e.body);
+        if (e instanceof HttpError && (e.status === 400 || e.status === 422) && aboutImages && hasImages(messages)) {
+          this.refusedImages = true;
+          this.opts.onWarning?.(
+            `the server refused the screenshot (${e.message.slice(0, 160)}): this model or server can't take images. ` +
+              "Going on without screenshots; set “Send screenshots” to off in this profile, or mark it as not having vision.",
+          );
+          messages = withoutImages(messages);
+          continue; // same attempt, without the pictures
+        }
         const next = STEP_DOWN[this.strategy];
         // Step down only when the server objects to the JSON format option, not to e.g. a prompt
         // that is too long for its context (LM Studio answers that with a 400 too).

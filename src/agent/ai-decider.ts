@@ -2,16 +2,27 @@
  * The AI decider: the situation becomes a prompt, a DecisionModel answers.
  *
  * Owns everything about asking a model: the prompt variant and its system text, the reply schema
- * (with or without a "reason"), whether the model must load first, the live view of a reply being
- * written, the decision log, and token counts.
+ * (with or without a "reason"), screenshots for vision models, whether the model must load first,
+ * the live view of a reply being written, the decision log, and token counts.
  */
-import { ModelError, type DecisionAttempt, type DecisionModel, type TokenUsage } from "../llm/types.ts";
-import { DecisionSchema, ReasonedDecisionSchema } from "./actions.schema.ts";
+import type { ZodType } from "zod";
+import { addUsage, ModelError, withoutImageData, type ChatImage, type ChatMessage, type DecisionAttempt, type DecisionModel, type TokenUsage } from "../llm/types.ts";
+import {
+  DecisionSchema,
+  LookingDecisionSchema,
+  LookingReasonedDecisionSchema,
+  ReasonedDecisionSchema,
+  type Decision,
+  type LookingDecision,
+} from "./actions.schema.ts";
 import { DecideError, type Decided, type Decider, type DeciderHooks, type Situation } from "./decider.ts";
-import { buildMessages, loadSystemPrompt } from "./prompt.ts";
+import { buildMessages, loadSystemPrompt, SCREENSHOT_REPLY, SCREENSHOT_UNAVAILABLE } from "./prompt.ts";
 
 /** How often the reply being written is sent to the UI. */
 const LIVE_INTERVAL_MS = 200;
+
+/** When a vision model gets a screenshot of the page: never, when it asks for one, or with every decision. */
+export type ScreenshotMode = "off" | "on-request" | "always";
 
 export interface AiDeciderOptions {
   /** Default "v1". */
@@ -20,6 +31,8 @@ export interface AiDeciderOptions {
   requireReason?: boolean;
   /** Stream model replies and emit "thinking" events as they arrive (the UI's live view). */
   streamReplies?: boolean;
+  /** Only for models that can see images. Default "off". */
+  screenshots?: ScreenshotMode;
 }
 
 export class AiDecider implements Decider {
@@ -28,6 +41,8 @@ export class AiDecider implements Decider {
   readonly promptVariant: string;
   private readonly requireReason: boolean;
   private readonly system: string;
+  private readonly screenshots: ScreenshotMode;
+  private warnedNoShot = false;
 
   constructor(
     readonly model: DecisionModel,
@@ -37,14 +52,38 @@ export class AiDecider implements Decider {
     this.promptVariant = opts.promptVariant ?? "v1";
     this.requireReason = opts.requireReason ?? model.requireReason ?? false;
     this.system = loadSystemPrompt(this.promptVariant);
+    this.screenshots = opts.screenshots ?? "off";
   }
 
   async decide(s: Situation, hooks: DeciderHooks): Promise<Decided> {
-    const messages = buildMessages({ system: this.system, requireReason: this.requireReason, ...s.state });
-    const common = { model: this.id, promptVariant: this.promptVariant, messages };
+    // A server that refused a picture won't take the next one either.
+    const mode = this.model.imagesRefused ? "off" : this.screenshots;
+    let shot: ChatImage | undefined;
+    if (mode === "always") {
+      hooks.activity("reading", "Taking a screenshot for the model…");
+      shot = await hooks.screenshot();
+      if (!shot) this.noShot(hooks);
+    }
+    let messages = buildMessages({
+      system: this.system,
+      requireReason: this.requireReason,
+      ...s.state,
+      ...(shot ? { screenshot: "attached" as const } : mode === "on-request" ? { screenshot: "on-request" as const } : {}),
+    });
+    if (shot) messages = attach(messages, shot);
 
-    const decided = (usage: TokenUsage | undefined, latencyMs: number, attempts: DecisionAttempt[], failed?: boolean) => {
-      hooks.modelCall(usage);
+    const plain = this.requireReason ? ReasonedDecisionSchema : DecisionSchema;
+    // The model can only answer with a decision its schema allows: "screenshot" is offered once.
+    // A cast, as models are typed to return decisions; the extra one never leaves this class.
+    const looking = (this.requireReason ? LookingReasonedDecisionSchema : LookingDecisionSchema) as unknown as ZodType<Decision>;
+
+    // Totals over the decision's model calls (two when the model asked to see the page).
+    const attempts: DecisionAttempt[] = [];
+    let usage: TokenUsage | undefined;
+    let latencyMs = 0;
+    const log = (extra: { decision?: Decision; error?: string }) =>
+      hooks.log({ model: this.id, promptVariant: this.promptVariant, messages: withoutImageData(messages), attempts, latencyMs, usage, ...extra });
+    const decided = (failed?: boolean) => {
       const reasoning = attempts
         .map((a) => a.reasoning)
         .filter(Boolean)
@@ -65,40 +104,87 @@ export class AiDecider implements Decider {
     hooks.emit({ type: "deciding", stepId: s.stepId, turn: s.turn });
     if (loaded === false) hooks.activity("waking", "Waking up…");
 
-    let lastLive = 0;
+    const ask = async (schema: ZodType<Decision>): Promise<Decision> => {
+      let lastLive = 0;
+      try {
+        const res = await this.model.decide({
+          messages,
+          schema,
+          context: { stepId: s.stepId, stepText: s.stepText, snapshot: s.snapshot, input: s.state, page: s.page },
+          signal: s.signal,
+          onProgress: this.opts.streamReplies
+            ? (p) => {
+                // Every piece would be too many events: a few per second is enough to watch.
+                const now = Date.now();
+                if (now - lastLive < LIVE_INTERVAL_MS && p.tokens > 1) return;
+                lastLive = now;
+                hooks.emit({
+                  type: "thinking",
+                  stepId: s.stepId,
+                  decision: s.decision,
+                  attempt: attempts.length + p.attempt,
+                  reasoning: p.reasoning.slice(-20_000),
+                  answer: p.answer,
+                  tokens: p.tokens,
+                });
+              }
+            : undefined,
+        });
+        attempts.push(...res.attempts);
+        usage = addUsage(usage, res.usage);
+        latencyMs += res.latencyMs;
+        hooks.modelCall(res.usage);
+        return res.decision;
+      } catch (e) {
+        if (e instanceof ModelError) {
+          attempts.push(...e.attempts);
+          usage = addUsage(usage, e.usage);
+          hooks.modelCall(e.usage);
+        }
+        throw e;
+      }
+    };
+
     try {
-      const res = await this.model.decide({
-        messages,
-        schema: this.requireReason ? ReasonedDecisionSchema : DecisionSchema,
-        context: { stepId: s.stepId, stepText: s.stepText, snapshot: s.snapshot, input: s.state, page: s.page },
-        signal: s.signal,
-        onProgress: this.opts.streamReplies
-          ? (p) => {
-              // Every piece would be too many events: a few per second is enough to watch.
-              const now = Date.now();
-              if (now - lastLive < LIVE_INTERVAL_MS && p.tokens > 1) return;
-              lastLive = now;
-              hooks.emit({
-                type: "thinking",
-                stepId: s.stepId,
-                decision: s.decision,
-                attempt: p.attempt,
-                reasoning: p.reasoning.slice(-20_000),
-                answer: p.answer,
-                tokens: p.tokens,
-              });
-            }
-          : undefined,
-      });
-      hooks.log({ ...common, attempts: res.attempts, decision: res.decision, latencyMs: res.latencyMs, usage: res.usage });
-      decided(res.usage, res.latencyMs, res.attempts);
-      return { decision: res.decision };
+      let decision = await ask(mode === "on-request" ? looking : plain);
+      if ((decision as LookingDecision).action === "screenshot") {
+        hooks.activity("reading", "Taking a screenshot for the model…");
+        const image = this.model.imagesRefused ? undefined : await hooks.screenshot();
+        if (!image) this.noShot(hooks);
+        messages = [
+          ...messages,
+          { role: "assistant", content: attempts.at(-1)?.raw ?? JSON.stringify(decision) },
+          image ? { role: "user", content: SCREENSHOT_REPLY, images: [image] } : { role: "user", content: SCREENSHOT_UNAVAILABLE },
+        ];
+        decision = await ask(plain);
+      }
+      log({ decision });
+      decided();
+      return { decision };
     } catch (e) {
       // Stopped while the model was answering: its request was cancelled; the explorer handles it.
       if (s.signal?.aborted || !(e instanceof ModelError)) throw e;
-      hooks.log({ ...common, attempts: e.attempts, error: e.message, latencyMs: 0, usage: e.usage });
-      decided(e.usage, 0, e.attempts, true);
+      log({ error: e.message });
+      decided(true);
       throw new DecideError(`model error: ${e.message}`);
     }
   }
+
+  /** Once a run: a screenshot couldn't be taken (or not safely), so the model went without. */
+  private noShot(hooks: DeciderHooks) {
+    if (this.warnedNoShot) return;
+    this.warnedNoShot = true;
+    hooks.emit({
+      type: "warning",
+      message:
+        "A screenshot of the page couldn't be taken for the model (or its secrets couldn't be checked to hide them), so it decided from the page text alone. " +
+        "Later turns try again.",
+    });
+  }
+}
+
+/** The messages with the picture on the last user message (the one describing the page). */
+function attach(messages: ChatMessage[], image: ChatImage): ChatMessage[] {
+  const i = messages.findLastIndex((m) => m.role === "user");
+  return messages.map((m, j) => (j === i ? { ...m, images: [image] } : m));
 }

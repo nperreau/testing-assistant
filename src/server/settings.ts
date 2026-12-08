@@ -50,7 +50,7 @@ export const ProfileSchema = z.object({
   info: ModelInfoSchema.prefault({}),
   /** Reasoning models: think before answering, or not ("default" sends no switch). */
   reasoning: z.enum(["default", "on", "off"]).default("default"),
-  /** Vision models (not used yet): when to send a screenshot of the page. */
+  /** Vision models: when to send a screenshot of the page (only used when the model is known to have vision). */
   screenshots: z.enum(["off", "on-request", "always"]).default("off"),
   /** Context window per request (sent to Ollama; other servers set it when loading the model). */
   contextLength: z.number().int().positive().optional(),
@@ -475,6 +475,8 @@ export interface ResolvedProfile {
   json: Settings["json"];
   contextLength?: number;
   requireReason: boolean;
+  /** Vision models: when the model gets a screenshot of the page. Absent: never. */
+  screenshots?: "on-request" | "always";
 }
 
 export function findProfile(settings: Settings, id: string): Profile {
@@ -492,6 +494,9 @@ export function resolveProfile(profile: Profile, settings: Settings): ResolvedPr
   const canReason = profile.info.capabilities.reasoning?.value === "yes";
   const reasoning = profile.reasoning !== "default" && canReason ? profile.reasoning : undefined;
   const maxTokens = profile.maxTokens ?? settings.maxTokens;
+  // Screenshots only for a model known to see (the setting is hidden otherwise).
+  const canSee = profile.info.capabilities.vision?.value === "yes";
+  const screenshots = canSee && profile.screenshots !== "off" ? profile.screenshots : undefined;
   return {
     profileId: profile.id,
     name: profile.name,
@@ -503,6 +508,7 @@ export function resolveProfile(profile: Profile, settings: Settings): ResolvedPr
     json: profile.json ?? settings.json,
     ...(provider?.kind === "ollama" ? { contextLength: profile.contextLength ?? provider.contextLength ?? OLLAMA_DEFAULT_CONTEXT } : {}),
     requireReason: profile.requireReason ?? settings.requireReason,
+    ...(screenshots ? { screenshots } : {}),
   };
 }
 

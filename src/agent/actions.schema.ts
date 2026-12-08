@@ -39,3 +39,16 @@ export const ReasonedDecisionSchema = build(
 
 export type Decision = z.infer<typeof DecisionSchema>;
 export type ActingDecision = Exclude<Decision, { action: "done" } | { action: "fail" }>;
+
+/**
+ * "Send screenshots: on request": the model may ask to see the page once per decision. Only the AI
+ * decider offers this and answers it itself (see ai-decider.ts): it is never an action of the
+ * test, so it stays out of `Decision`.
+ */
+const look = <R extends z.ZodType<string | undefined>>(reason: R) => z.object({ reason, action: z.literal("screenshot") });
+export const LookingDecisionSchema = z.discriminatedUnion("action", [...DecisionSchema.options, look(z.string().optional())]);
+export const LookingReasonedDecisionSchema = z.discriminatedUnion("action", [
+  ...ReasonedDecisionSchema.options,
+  look(z.string().min(1).describe("Why the page text isn't enough.")),
+]);
+export type LookingDecision = z.infer<typeof LookingDecisionSchema>;

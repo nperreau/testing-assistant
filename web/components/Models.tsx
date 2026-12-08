@@ -508,7 +508,13 @@ function EditProfile({
         </div>
       )}
       {vision === "yes" && (
-        <div className="field">
+        <div
+          className="field"
+          title={
+            "A screenshot of the visible part of the page, with the page text. Always: with every decision (more tokens, better for pages that are mostly pictures or icons). " +
+            "When it asks: the model may ask for one when the text isn't enough. Fields and text showing a variable's value or a password are greyed out on it."
+          }
+        >
           <span>Send screenshots</span>
           <div className="segmented" role="radiogroup" aria-label="Send screenshots">
             {(["off", "on-request", "always"] as const).map((v) => (

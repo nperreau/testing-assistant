@@ -31,6 +31,11 @@ export class Redactor {
     if (escaped !== value && !this.replacements.has(escaped)) this.replacements.set(escaped, replacement);
   }
 
+  /** The strings hidden from the model: variable values and secrets seen on pages (e.g. to mask them in screenshots). */
+  secrets(): string[] {
+    return [...this.replacements.keys()];
+  }
+
   redact(text: string): string {
     if (this.replacements.size === 0 || !text) return text;
     // Longest first, so a value that contains another is replaced whole.

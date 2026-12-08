@@ -13,7 +13,7 @@
 import type { Page } from "playwright";
 import type { Snapshot } from "../browser/snapshot.ts";
 import type { DecisionLogEntry } from "../llm/log.ts";
-import type { TokenUsage } from "../llm/types.ts";
+import type { ChatImage, TokenUsage } from "../llm/types.ts";
 import type { TraceAction } from "../trace/trace.schema.ts";
 import type { Decision } from "./actions.schema.ts";
 import type { ActivityPhase, ExploreEvent } from "./explore.ts";
@@ -48,6 +48,11 @@ export interface DeciderHooks {
   modelCall(usage: TokenUsage | undefined): void;
   /** A new snapshot of the page, taken and redacted the way the explorer takes them (the page changed meanwhile). */
   snapshot(): Promise<Snapshot>;
+  /**
+   * A screenshot of the visible part of the page for a vision model, with whatever shows a secret
+   * masked, and saved with the run's screenshots. Undefined when it couldn't be taken safely.
+   */
+  screenshot(): Promise<ChatImage | undefined>;
   /**
    * Takes the step's recorded action at `index` (0-based, as in `Situation.actions`) out of the
    * test. The page keeps its effect. Returns what the step has recorded now, or undefined when

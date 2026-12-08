@@ -124,6 +124,7 @@ export class RunManager {
         promptVariant: this.opts.config.promptVariant,
         requireReason: built.model.requireReason ?? s.requireReason,
         streamReplies: true,
+        screenshots: resolved?.screenshots,
       });
     }
     const reasoning = resolved?.reasoning;

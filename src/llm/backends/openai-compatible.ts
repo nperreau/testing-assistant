@@ -89,6 +89,21 @@ export function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSig
   return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
+/**
+ * A message in OpenAI's format: text only as a plain string, with pictures as a list of parts
+ * (`image_url` with a data URL), which every vision server speaking this API reads.
+ */
+export function openAiMessage(m: ChatMessage): Record<string, unknown> {
+  if (!m.images?.length) return { role: m.role, content: m.content };
+  return {
+    role: m.role,
+    content: [
+      ...m.images.map((i) => ({ type: "image_url", image_url: { url: `data:${i.mediaType};base64,${i.data}` } })),
+      { type: "text", text: m.content },
+    ],
+  };
+}
+
 /** The caller cancelled (not a timeout, not the server). */
 export function isAbort(e: unknown, signal?: AbortSignal): boolean {
   return !!signal?.aborted && (e as Error)?.name !== "TimeoutError";
@@ -168,7 +183,7 @@ export class OpenAICompatibleBackend implements ChatBackend {
   ): Promise<ChatReply> {
     const body: Record<string, unknown> = {
       model: this.opts.model,
-      messages,
+      messages: messages.map(openAiMessage),
       max_tokens: this.opts.maxTokens,
       stream: !!onDelta,
       // Without this, streamed replies carry no token counts.

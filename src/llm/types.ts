@@ -12,7 +12,33 @@ import type { Snapshot } from "../browser/snapshot.ts";
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
+  /**
+   * Pictures sent with the text (user messages, to vision models): each backend puts them in its
+   * own format. Kept apart from `content` so every text-only use of a message stays as it is.
+   */
+  images?: ChatImage[];
 }
+
+/** A picture in a message, e.g. a screenshot of the page. */
+export interface ChatImage {
+  mediaType: "image/jpeg" | "image/png";
+  /** Base64, without a `data:` prefix. Never written to the decision log. */
+  data: string;
+  /** File name of the same picture in the run's screenshot folder, when it was saved there. */
+  file?: string;
+}
+
+/** The messages without their pictures' data (for logs): each image keeps its type and file name. */
+export function withoutImageData(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => (m.images ? { ...m, images: m.images.map(({ data: _, ...rest }) => rest as ChatImage) } : m));
+}
+
+/** The messages with no pictures at all (a server that refused them). */
+export function withoutImages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map(({ images: _, ...m }) => m);
+}
+
+export const hasImages = (messages: ChatMessage[]): boolean => messages.some((m) => m.images?.length);
 
 export interface DecisionRequest {
   messages: ChatMessage[];
@@ -81,6 +107,8 @@ export interface DecisionModel {
   /** Whether this model should be asked for a "reason" before each action (undefined = config default). */
   readonly requireReason?: boolean;
   decide(req: DecisionRequest): Promise<DecisionResult>;
+  /** True once the server refused pictures: the decider stops taking screenshots for it. */
+  readonly imagesRefused?: boolean;
   /**
    * Whether the model is loaded on its server (false: the next call waits for it to load).
    * Undefined, or no method, when that can't be known.

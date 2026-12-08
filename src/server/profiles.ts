@@ -29,7 +29,7 @@ export interface ModelInfo {
 
 /** `missing`: for a capability the explorer needs, what lacking it means (shown in red with "!"). */
 export const CAPABILITY_LABELS: Record<CapabilityName, { icon: string; label: string; help: string; missing?: string }> = {
-  vision: { icon: "👁", label: "Vision", help: "Can look at images. Not used yet: screenshots will be sent to vision models later." },
+  vision: { icon: "👁", label: "Vision", help: "Can look at images: its profile chooses whether it gets screenshots of the page." },
   reasoning: { icon: "🧠", label: "Reasoning", help: "Can think before answering. Its profile chooses whether it does." },
   tools: { icon: "🔧", label: "Tools", help: "Can call tools. Not used by the explorer yet." },
   structured: {

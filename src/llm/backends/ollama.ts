@@ -90,7 +90,9 @@ export class OllamaBackend implements ChatBackend {
       ...this.opts.extraOptions,
     };
     if (this.opts.temperature !== null) options.temperature = this.opts.temperature;
-    const body: Record<string, unknown> = { model: this.opts.model, messages, stream: !!onDelta, options };
+    // Ollama's own API takes pictures as a list of plain base64 strings on the message.
+    const sent = messages.map((m) => ({ role: m.role, content: m.content, ...(m.images?.length ? { images: m.images.map((i) => i.data) } : {}) }));
+    const body: Record<string, unknown> = { model: this.opts.model, messages: sent, stream: !!onDelta, options };
     if (think !== undefined) body.think = think;
     if (responseFormat?.type === "json_schema") body.format = responseFormat.json_schema.schema;
     else if (responseFormat?.type === "json_object") body.format = "json";
