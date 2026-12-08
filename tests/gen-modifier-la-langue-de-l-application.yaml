@@ -1,5 +1,6 @@
 name: GEN - Modifier la langue de l'application
 baseURL: https://cesamseedc/
+startURL: /OpcenterRDnL/
 variables:
   SITE_USERNAME:
     from: env
@@ -13,7 +14,6 @@ squash:
   url: https://testing.cesamseed.com/squash
   testCaseId: 49
 steps:
-  - Naviguer vers /opcenterrdnl
   - "Si une fenetre \"Settings\" s'ouvre: selectionner la bdd OpcenterRDnL, puis sauvegarder."
   - Cliquer sur la roue crantée en haut à gauche de la page d'accueil
   - "Check: Une fenêtre apparaît"

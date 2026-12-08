@@ -1,5 +1,6 @@
 name: GED - Ajouter un document
 baseURL: https://cesamseedc/
+startURL: /OpcenterRDnL/
 variables:
   SITE_USERNAME:
     from: env
@@ -13,7 +14,6 @@ squash:
   url: https://testing.cesamseed.com/squash
   testCaseId: 51
 steps:
-  - Aller sur /OpcenterRDnL/
   - "Si une fenetre \"Settings\" s'ouvre: selectionner la bdd OpcenterRDnL, puis sauvegarder."
   - Vérifier qu'une tuile "Ouvrir une spécification", "Ouvrir Projet" et "Ouvrir Formulation" existe.
   - Cliquer sur "Ouvrir une spécification" OU "Ouvrir Projet" OU "Ouvrir Formulation"
