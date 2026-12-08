@@ -48,6 +48,8 @@ variables:
 settings:
   onStepFailure: stop                     # stop (default) | continue
   translate: true                         # true (default) | false
+  blockHttp: true                         # true (default) | false
+allowedDomains: [login.example.com]       # optional: hosts the pages may go to besides the site's own
 saveState: .auth/user.json                # optional: save cookies/storage after the last step
 steps:
   - Go to /login
@@ -88,12 +90,29 @@ setup:
 
 A request answering HTTP ≥ 400 stops the run. The trace records them under `preconditions.setup`; the compiler will map them to a `beforeEach`. The fixture site has `POST /__reset` (restores data, keeps sessions so saved login states stay valid).
 
+### Where the browser may go
+
+The pages of a test stay on its own sites, whoever picks the actions (a model that reads pages which may hold someone else's text, or a person), and in the replay too. So a value typed into a page, a secret variable included, only ever goes to a site the test names.
+
+- **Allowed hosts**: the host of `baseURL`, plus those under `allowedDomains` (an exact host, or `*.example.com` for its subdomains). A whole page going anywhere else is stopped: a `goto`, a click on a link, a form sent elsewhere, a script that moves the page, a new tab. What a page loads for itself (images, scripts, fonts, background requests) may come from any host.
+- **`blockHttp`** (on by default): every plain-http request is refused, pages and what they load alike. Requests to this computer (`localhost`, `127.x.x.x`, `[::1]`) are never blocked: they don't cross a network. A `baseURL` on plain http elsewhere is refused when the test is loaded, until the setting is turned off.
+- A `goto` only opens `http` / `https` addresses: never a file of this computer.
+- A stopped navigation is feedback for whoever chose the action ("localhost was not opened: this test may only go to …"); the action isn't recorded. The user gets a warning that says what to add if the test needs that host (a sign-in page on another address is the usual case).
+- `setup` requests are held to the same rules when the test is loaded. The trace keeps both settings under `preconditions.navigation`, so a replay from the trace alone applies them.
+
+Enforced on the browser context (`src/browser/guard.ts`), with request interception. Two costs and limits to know:
+
+- Interception turns the browser's HTTP cache off, so a site with many pages loads its scripts and styles again on each one.
+- A redirect answered by a server is followed inside the browser without a new check. The page is checked again where it lands and taken back (or blanked) before anything is read from it or typed into it, but that one request was sent: the list can't stop an allowed site from redirecting elsewhere.
+
 ### Settings
 
 | Setting         | Values                     | Default | Meaning                                                                 |
 |-----------------|----------------------------|---------|-------------------------------------------------------------------------|
 | `onStepFailure` | `stop` \| `continue`       | `stop`  | After a failed step: end the run, or keep exploring the next steps     |
 | `translate`     | `true` \| `false`          | `true`  | The steps may name things in another language or wording than the site; the model is told (under the current step) to match them to the page's own words and to check texts by ref or as the page shows them |
+
+| `blockHttp`     | `true` \| `false`          | `true`  | Refuse every plain-http request, except to this computer (see "Where the browser may go") |
 
 Settings can also be overridden on the CLI (`--on-step-failure continue`). With `continue`, later steps run on whatever page the failed step left behind, so their results may be meaningless; the trace is marked `incomplete` either way.
 
@@ -570,6 +589,7 @@ bench record                                     # re-record decision points wit
 | Snapshot and names    | Playwright `ariaSnapshot({ mode: "ai" })`; full names via default-mode snapshot of the chosen element | §5, §8 |
 | Healing, compiler     | Out of scope for now                                                     | §1      |
 | Interface             | CLI first; then a local web app (`explorer ui`), not Electron: no runtime to ship, plain HTTP into the engine, testable as a web page | §12, §16 |
+| Where pages may go    | The site's own host plus `allowedDomains`, and no plain http (`blockHttp`, on by default); enforced on the browser context for the AI, a person and the replay | §2 |
 | Data-changing tests   | `setup` HTTP requests before exploring and before the replay (added during M1) | §2 |
 | Ollama                | Native `/api/chat` with `num_ctx`, not its OpenAI-compatible endpoint (truncates to 2048 tokens) | §4 |
 | Benchmark scoring     | By targeted element (`data-bench-id`), exact action match per step; reference model must score 100% | §11 |

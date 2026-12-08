@@ -22,7 +22,14 @@ export interface Draft {
   translate: boolean;
   /** Browser sign-in: names of the variables holding the user name and password. */
   httpAuth: { username: string; password: string } | null;
+  /** Hosts the pages may go to besides the site's own, as typed: separated by commas, spaces or new lines. */
+  allowedDomains: string;
+  /** Refuse every unencrypted (plain http) request. */
+  blockHttp: boolean;
 }
+
+/** The hosts typed into the "also allow" field. */
+export const splitDomains = (text: string): string[] => text.split(/[\s,;]+/).filter(Boolean);
 
 export function draftFromTest(t: TestDto): Draft {
   return {
@@ -33,6 +40,8 @@ export function draftFromTest(t: TestDto): Draft {
     onStepFailure: t.onStepFailure,
     translate: t.translate,
     httpAuth: t.httpAuth,
+    allowedDomains: t.allowedDomains.join(", "),
+    blockHttp: t.blockHttp,
   };
 }
 
@@ -45,6 +54,8 @@ export function draftToSave(d: Draft): SaveTest {
     onStepFailure: d.onStepFailure,
     translate: d.translate,
     httpAuth: d.httpAuth,
+    allowedDomains: splitDomains(d.allowedDomains),
+    blockHttp: d.blockHttp,
   };
 }
 
@@ -303,6 +314,25 @@ export function Editor({ draft, onChange, dirty, saving, error, advanced, settin
             </div>
           </>
         )}
+
+        <h3>Where the browser may go</h3>
+        <p className="muted small">
+          The pages stay on the site URL's host: a link, a redirect or the AI itself can't take the browser anywhere else, so what is typed into a
+          page (passwords included) only goes to the sites named here.
+        </p>
+        <label className="field">
+          <span>Also allow these hosts (a sign-in page on another address, a second application)</span>
+          <input
+            value={draft.allowedDomains}
+            onChange={(e) => set({ allowedDomains: e.target.value })}
+            placeholder="login.example.com, *.example.org"
+            aria-label="Also allow these hosts"
+          />
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={draft.blockHttp} onChange={(e) => set({ blockHttp: e.target.checked })} />
+          <span>Block unencrypted http: only https requests leave the browser (a site on this computer, like localhost, is never blocked)</span>
+        </label>
 
         <h3>Language</h3>
         <label className="check">

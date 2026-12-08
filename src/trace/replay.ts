@@ -5,6 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Browser } from "playwright";
+import { blockedMessage, guardContext, navigationPolicy, pageBlocked } from "../browser/guard.ts";
 import { execute, runSetup, shortError, type ExecContext } from "../browser/perform.ts";
 import { navigationWatcher, settle, DEFAULT_SETTLE, type SettleOptions } from "../browser/settle.ts";
 import type { Redactor } from "../redact.ts";
@@ -39,8 +40,12 @@ export async function replay(trace: Trace, opts: ReplayOptions): Promise<ReplayR
     httpCredentials: httpCredentials(trace.preconditions.httpAuth, opts.values, baseURL),
   });
   context.setDefaultTimeout(opts.actionTimeout ?? 5000);
+  // The same limits as while exploring: a site that changed must not take the replay elsewhere.
+  const limits = trace.preconditions.navigation;
+  const policy = navigationPolicy(baseURL, limits?.allowedDomains, limits?.blockHttp);
+  const guard = await guardContext(context, policy);
   const page = await context.newPage();
-  const ctx: ExecContext = { page, baseURL, values: opts.values, assertTimeout: opts.assertTimeout ?? 5000, navigationTimeout: opts.navigationTimeout };
+  const ctx: ExecContext = { page, baseURL, values: opts.values, assertTimeout: opts.assertTimeout ?? 5000, navigationTimeout: opts.navigationTimeout, policy };
 
   let current = "setup";
   try {
@@ -56,6 +61,9 @@ export async function replay(trace: Trace, opts: ReplayOptions): Promise<ReplayR
         } finally {
           nav.stop();
         }
+        await guard.idle();
+        const stopped = pageBlocked(guard.take());
+        if (stopped) throw new Error(blockedMessage(stopped, policy));
         opts.onAction?.(action.id);
       }
     }

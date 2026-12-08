@@ -6,6 +6,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { dirname, resolve, isAbsolute } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { hostAllowed, isLoopback, navigationPolicy } from "./browser/guard.ts";
 
 const VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
@@ -39,6 +40,21 @@ export function httpCredentials(auth: HttpAuth | null | undefined, values: Recor
   return { username, password, origin: new URL(baseURL).origin };
 }
 
+/**
+ * A host the test's pages may be on besides the site's own: "login.example.com", or
+ * "*.example.com" for every subdomain. A pasted address ("https://login.example.com/start") is
+ * cut down to its host.
+ */
+export const AllowedDomainSchema = z
+  .string()
+  .transform((s) => {
+    const t = s.trim().toLowerCase();
+    return /^[a-z][a-z0-9+.-]*:\/\//.test(t) && URL.canParse(t) ? new URL(t).hostname : t;
+  })
+  .pipe(
+    z.string().regex(/^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/, 'allowedDomains: a host like "login.example.com", or "*.example.com" for its subdomains'),
+  );
+
 export const SquashLinkSchema = z.object({
   url: z.string(),
   testCaseId: z.number().int().positive(),
@@ -68,8 +84,19 @@ export const TestFileSchema = z.object({
        * for a tile "OPEN FORMULATION"): the model is told to match them to the page's own words.
        */
       translate: z.boolean().default(true),
+      /**
+       * Refuse every unencrypted (plain http) request the browser would make, pages and what they
+       * load alike, so nothing typed into a page travels in the clear. Requests to this computer
+       * (localhost) are never blocked: they don't cross a network.
+       */
+      blockHttp: z.boolean().default(true),
     })
     .prefault({}),
+  /**
+   * Hosts the pages may go to besides the site's own (a sign-in page on another address, a second
+   * application). Anywhere else, the browser is stopped: by a goto, a link, a redirect or a popup.
+   */
+  allowedDomains: z.array(AllowedDomainSchema).default([]),
   saveState: z.string().optional(),
   useState: z.string().optional(),
   /**
@@ -170,6 +197,28 @@ export function httpAuthProblem(file: Pick<TestFile, "httpAuth" | "variables">):
   return undefined;
 }
 
+/**
+ * What's wrong with where the test itself goes, if anything: its own site and its setup requests
+ * must pass the rules its pages are held to.
+ */
+export function navigationProblem(file: Pick<TestFile, "baseURL" | "allowedDomains" | "settings" | "setup">): string | undefined {
+  const base = new URL(file.baseURL);
+  if (base.protocol !== "http:" && base.protocol !== "https:") return `baseURL must be an http or https address, not ${base.protocol}`;
+  const policy = navigationPolicy(file.baseURL, file.allowedDomains, file.settings.blockHttp);
+  const plainHttp = (u: URL) => policy.blockHttp && u.protocol === "http:" && !isLoopback(u.hostname);
+  if (plainHttp(base)) {
+    return `the site ${file.baseURL} is plain http, which the test blocks: use its https address, or turn off "Block unencrypted http" (settings.blockHttp: false)`;
+  }
+  for (const r of file.setup) {
+    // Placeholders stand for values: only an address written out can be checked here.
+    if (/\{\{/.test(r.url)) continue;
+    const u = new URL(r.url, file.baseURL.endsWith("/") ? file.baseURL : `${file.baseURL}/`);
+    if (plainHttp(u)) return `setup request ${r.method} ${r.url} is plain http, which the test blocks (settings.blockHttp)`;
+    if (!hostAllowed(policy, u.hostname)) return `setup request ${r.method} ${r.url} goes to ${u.hostname}, which is not one of the test's sites: add it under allowedDomains`;
+  }
+  return undefined;
+}
+
 export function loadTest(path: string, opts: LoadOptions = {}): LoadedTest {
   const abs = resolve(path);
   if (!existsSync(abs)) throw new TestFileError(`Test file not found: ${abs}`);
@@ -200,6 +249,9 @@ export function loadTest(path: string, opts: LoadOptions = {}): LoadedTest {
 
   const authProblem = httpAuthProblem(file);
   if (authProblem) throw new TestFileError(`${abs}: ${authProblem}`);
+  // After the overrides: it is the site really used that counts.
+  const navProblem = navigationProblem(file);
+  if (navProblem) throw new TestFileError(`${abs}: ${navProblem}`);
 
   loadEnvFiles([dir, process.cwd()]);
   const { values, secrets } = resolveVariables(file.variables);

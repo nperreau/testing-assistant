@@ -80,6 +80,11 @@ export const TraceSchema = z.object({
     setup: z.array(SetupRequestSchema),
     /** Browser sign-in: names of the variables holding the user name and password. */
     httpAuth: HttpAuthSchema.optional(),
+    /**
+     * Where the pages may go, as the test file says (absent in traces from before: the defaults
+     * then apply, the site's own host only and no plain http).
+     */
+    navigation: z.object({ allowedDomains: z.array(z.string()), blockHttp: z.boolean() }).optional(),
   }),
   saveState: z.string().nullable(),
   replay: z

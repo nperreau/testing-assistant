@@ -82,6 +82,8 @@ describe("applyDraft", () => {
     onStepFailure: "stop",
     translate: true,
     httpAuth: null,
+    allowedDomains: "",
+    blockHttp: true,
   };
   const draft = {
     name: "Sign in",

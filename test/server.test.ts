@@ -193,6 +193,28 @@ describe("tests and settings", () => {
     expect(readFileSync(join(wsDir, "my-flow.yaml"), "utf8")).toMatch(/onStepFailure: continue\n\s+translate: false/);
     expect((await api("GET", `tests/${id}`)).data.translate).toBe(false);
 
+    // Where the browser may go: the site's own host only and no plain http, unless the test says otherwise.
+    expect(ok.data).toMatchObject({ allowedDomains: [], blockHttp: true });
+    expect(readFileSync(join(wsDir, "my-flow.yaml"), "utf8")).not.toMatch(/allowedDomains|blockHttp/);
+    const vars = [{ name: "USER", secret: false }, { name: "PIN", secret: true }];
+    const wider = await api("PUT", `tests/${id}`, {
+      ...ok.data,
+      variables: vars,
+      allowedDomains: ["https://Login.Example.com/start", " *.example.org ", "login.example.com"],
+      blockHttp: false,
+    });
+    expect(wider.status).toBe(200);
+    expect(wider.data).toMatchObject({ allowedDomains: ["login.example.com", "*.example.org"], blockHttp: false });
+    expect(readFileSync(join(wsDir, "my-flow.yaml"), "utf8")).toMatch(/blockHttp: false/);
+    const notAHost = await api("PUT", `tests/${id}`, { ...ok.data, variables: vars, allowedDomains: ["not a host"] });
+    expect(notAHost.status).toBe(400);
+    expect(notAHost.data.error).toMatch(/allowedDomains: a host like/);
+    // A site on plain http that isn't this computer needs the block turned off.
+    const plain = await api("PUT", `tests/${id}`, { ...ok.data, variables: vars, baseURL: "http://intranet.example.com" });
+    expect(plain.status).toBe(400);
+    expect(plain.data.error).toMatch(/is plain http, which the test blocks/);
+    expect((await api("PUT", `tests/${id}`, { ...ok.data, variables: vars, baseURL: "http://intranet.example.com", blockHttp: false })).status).toBe(200);
+
     expect((await api("DELETE", `tests/${id}`)).status).toBe(200);
     expect((await api("GET", `tests/${id}`)).status).toBe(404);
   });

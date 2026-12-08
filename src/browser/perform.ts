@@ -5,6 +5,7 @@
 import type { BrowserContext, Locator as PWLocator, Page } from "playwright";
 import { expect } from "@playwright/test";
 import { toPlaywright } from "../trace/locator.ts";
+import { BlockedError, gotoProblem, type NavigationPolicy } from "./guard.ts";
 import type { Target, TraceAction } from "../trace/trace.schema.ts";
 import { substitute, substituteDeep, type SetupRequest } from "../testfile.ts";
 
@@ -18,6 +19,8 @@ export interface ExecContext {
   navigationTimeout?: number;
   /** Timeout for the action itself (click, fill, select, check, press), ms. Default: the context's; 0 = none. */
   actionTimeout?: number;
+  /** Where the pages may go: a goto elsewhere is refused before anything is sent. */
+  policy?: NavigationPolicy;
 }
 
 export const DEFAULT_NAVIGATION_TIMEOUT = 30_000;
@@ -79,6 +82,8 @@ export async function execute(ctx: ExecContext, action: TraceAction): Promise<vo
   switch (action.type) {
     case "goto": {
       const url = resolveUrl(sub(action.url), ctx.baseURL);
+      const problem = gotoProblem(url, ctx.policy);
+      if (problem) throw new BlockedError(problem);
       const timeout = ctx.navigationTimeout ?? DEFAULT_NAVIGATION_TIMEOUT;
       // Only wait for the HTML: settle() then waits for the rest ("load") without failing the action
       // when a slow image or script never finishes.

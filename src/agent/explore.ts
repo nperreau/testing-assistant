@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Locator, Page } from "playwright";
+import { BlockedError, blockedAdvice, blockedMessage, guardContext, navigationPolicy, pageBlocked, type Blocked } from "../browser/guard.ts";
 import { highlightTarget, measure, type Box, type Highlight } from "../browser/highlight.ts";
 import { launchBrowser } from "../browser/launch.ts";
 import { LocatorError, synthesizeTarget, textTarget } from "../browser/locators.ts";
@@ -271,7 +272,12 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     status: "incomplete",
     baseURL: test.file.baseURL,
     variables: Object.fromEntries(Object.keys(test.file.variables).map((k) => [k, { secret: test.secrets.has(k) }])),
-    preconditions: { useState: test.file.useState ?? null, setup: test.file.setup, ...(test.file.httpAuth ? { httpAuth: test.file.httpAuth } : {}) },
+    preconditions: {
+      useState: test.file.useState ?? null,
+      setup: test.file.setup,
+      ...(test.file.httpAuth ? { httpAuth: test.file.httpAuth } : {}),
+      navigation: { allowedDomains: test.file.allowedDomains, blockHttp: test.file.settings.blockHttp },
+    },
     saveState: test.file.saveState ?? null,
     replay: null,
     meta: {
@@ -305,6 +311,23 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       httpCredentials: httpCredentials(test.file.httpAuth, test.values, test.file.baseURL),
     });
     context.setDefaultTimeout(opts.actionTimeout ?? 5000);
+    // Whoever picks the actions, the pages stay on the test's own sites and off plain http.
+    const policy = navigationPolicy(test.file.baseURL, test.file.allowedDomains, test.file.settings.blockHttp);
+    const guard = await guardContext(context, policy);
+    /** Hosts the user was already told about (once each is enough: a page asks for the same ones again and again). */
+    const toldBlocked = new Set<string>();
+    /** What the browser was stopped from doing since the last call; the page navigation among it, if any. */
+    const blockedSince = async (): Promise<Blocked | undefined> => {
+      await guard.idle();
+      const list = guard.take();
+      for (const b of list) {
+        const key = `${b.reason} ${b.navigation} ${b.host}`;
+        if (toldBlocked.has(key)) continue;
+        toldBlocked.add(key);
+        emit({ type: "warning", message: blockedAdvice(b) });
+      }
+      return pageBlocked(list);
+    };
     await runSetup(context, test.file.setup, test.file.baseURL, test.values);
     const page = await context.newPage();
     // A person recording takes no time limit on their own actions or page loads: a slow site just
@@ -318,6 +341,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       assertTimeout: opts.assertTimeout ?? 5000,
       navigationTimeout: human ? 0 : opts.navigationTimeout,
       ...(human ? { actionTimeout: 0 } : {}),
+      policy,
     };
 
     let stopped = false;
@@ -353,6 +377,8 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             } finally {
               nav.stop();
             }
+            const left = await blockedSince();
+            if (left) throw new HarnessError(`the action recorded in the earlier run no longer works (${summarize(action)}): ${blockedMessage(left, policy)}`);
             step.actions.push(action);
             stats.actions++;
             const fragile = "target" in action && !!action.target?.fragile;
@@ -560,7 +586,10 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           const locateBoxed = () => live(ctx, boxed!);
           const beforeShot = boxed && (await shootBefore(page, locateBoxed));
           const before = await observe(page);
+          // What the page was stopped from doing on its own, before this action, is not this action's.
+          await blockedSince();
           const nav = navigationWatcher(page);
+          let actionFailure: unknown;
           try {
             // Raced against Stop: with no time limit (a person recording), an action on an element
             // that never becomes usable would otherwise wait forever.
@@ -575,9 +604,17 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
               })(),
               opts.signal,
             );
+          } catch (e) {
+            if (e instanceof StoppedError) throw e;
+            actionFailure = e;
           } finally {
             nav.stop();
           }
+          // The action took the page off the test's sites (a link, a redirect, a form sent elsewhere):
+          // the browser stopped it. That says more than whatever error the stopped navigation left.
+          const left = await blockedSince();
+          if (left) throw new HarnessError(`${blockedMessage(left, policy)}; do something else, or reply "fail" if the step needs that address`);
+          if (actionFailure) throw actionFailure;
           const observed = diff(before, await observe(page), redactor);
           if (action.type !== "assert") {
             action.observed = observed;
@@ -767,7 +804,7 @@ function describeDecision(d: ActingDecision): string {
  * violation, assertion not met)? JS errors from browser-side code are harness bugs, not feedback.
  */
 function isActionFailure(e: unknown): boolean {
-  if (e instanceof VerifyError) return true;
+  if (e instanceof VerifyError || e instanceof BlockedError) return true;
   if (!(e instanceof Error)) return false;
   // Playwright colours matcher messages when stdout is a terminal.
   const msg = e.message.replace(/\u001b\[[0-9;]*m/g, "").trimStart();
