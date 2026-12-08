@@ -1,0 +1,21 @@
+name: GEN - Modifier la langue de l'application
+baseURL: https://cesamseedc/
+variables:
+  SITE_USERNAME:
+    from: env
+  SITE_PASSWORD:
+    from: env
+    secret: true
+httpAuth:
+  username: SITE_USERNAME
+  password: SITE_PASSWORD
+squash:
+  url: https://testing.cesamseed.com/squash
+  testCaseId: 49
+steps:
+  - Naviguer vers /opcenterrdnl
+  - "Si une fenetre \"Settings\" s'ouvre: selectionner la bdd OpcenterRDnL, puis sauvegarder."
+  - Cliquer sur la roue crantée en haut à gauche de la page d'accueil
+  - "Check: Une fenêtre apparaît"
+  - "Mettre les champs suivants en français : - Langue d'application : French - Culture d'application : French (Français) - Langue des données : French Sauvegarder"
+  - "Check: Les objets s'actualisent dans la langue sélectionnée"

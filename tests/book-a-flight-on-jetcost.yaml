@@ -1,9 +1,0 @@
-name: Book a flight on jetcost
-baseURL: https://www.jetcost.com
-variables:
-  AMOUNT:
-    from: env
-steps:
-  - "Select Departure: Paris, Destination: Los Angeles"
-  - "Departure date: 31/12/2026, arrival a week later"
-  - There should be at least {{AMOUNT}} of flights.

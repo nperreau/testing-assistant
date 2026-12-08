@@ -1,8 +1,0 @@
-name: Test wikipedia
-baseURL: https://www.wikipedia.org/
-steps:
-  - Go to /
-  - Cliquer sur "Français"
-  - Dans la rubrique "article du jour", cliquer le premier lien vers un article dans le texte (pas d'image).
-  - Cliquer sur "Modifier" puis "Commencer à modifier"
-  - Un message doit s'afficher concernant un compte temporaire.

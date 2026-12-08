@@ -1,7 +1,0 @@
-name: Test wikipedia copy
-baseURL: https://www.wikipedia.org/
-steps:
-  - Go to /w/index.php?title=Galiceno
-  - Cliquer sur "Modifier"
-  - Si une boite de dialogue s'affiche, cliquer sur "Commencer à modifier"
-  - Un message doit s'afficher concernant un compte temporaire.
