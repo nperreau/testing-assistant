@@ -71,3 +71,4 @@ models:
   #   model: claude-opus-5-5
   #   maxTokens: 4096            # thinking shares this limit with the answer
   #   reasoning: on
+  #   promptCaching: true        # cache the system prompt between requests (default)

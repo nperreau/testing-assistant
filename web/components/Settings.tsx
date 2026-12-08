@@ -170,6 +170,18 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, onCl
                           />
                         </label>
                       )}
+                      {p.kind === "anthropic" && (
+                        <label className="check">
+                          <input type="checkbox" checked={p.promptCaching !== false} onChange={(e) => setProvider(p.id, { promptCaching: e.target.checked })} />
+                          <span>
+                            Prompt caching
+                            <br />
+                            <span className="muted small">
+                              Keeps the system prompt cached between requests: from the second request on, that part costs a tenth or less and answers start sooner. Writing it to the cache costs 25% more, once every 5 minutes.
+                            </span>
+                          </span>
+                        </label>
+                      )}
                     </div>
                   )}
                   {c && c !== "checking" && (

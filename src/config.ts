@@ -71,6 +71,8 @@ const ModelConfig = z.discriminatedUnion("backend", [
     backend: z.literal("anthropic"),
     endpoint: z.string().default(ANTHROPIC_ENDPOINT),
     model: z.string(),
+    /** Cache the system prompt between requests (cheaper and faster from the second request). */
+    promptCaching: z.boolean().default(true),
     ...LlmSettings,
   }),
   z.object({
@@ -125,6 +127,8 @@ export interface ModelSelection {
   loadTimeoutMs?: number;
   contextLength?: number;
   reasoning?: Reasoning;
+  /** Anthropic only: cache the system prompt between requests. */
+  promptCaching?: boolean;
 }
 
 export interface CreateModelOptions {
@@ -203,6 +207,7 @@ function buildLlm(
       maxTokens: sel.maxTokens ?? entry.maxTokens,
       timeoutMs: sel.timeoutMs ?? entry.timeoutMs,
       maxRetries: entry.maxRetries,
+      promptCaching: sel.promptCaching ?? entry.promptCaching,
       extraBody: entry.extraBody,
       reasoning,
       onWarning: opts.onWarning,

@@ -8,7 +8,8 @@
  *   - no temperature: current Claude models reject sampling parameters;
  *   - reasoning is `thinking`: on = adaptive with summaries shown, off = disabled (refused by models
  *     whose thinking can't be turned off: dropped once with a warning, like on other servers);
- *   - a safety refusal (`stop_reason: "refusal"`) fails the step at once instead of being retried.
+ *   - a safety refusal (`stop_reason: "refusal"`) fails the step at once instead of being retried;
+ *   - prompt caching (on unless turned off): a cache breakpoint on the system prompt.
  *
  * Credentials: the key given, else whatever the SDK finds itself (ANTHROPIC_API_KEY, or the
  * profile `ant auth login` stored).
@@ -32,6 +33,12 @@ export interface AnthropicOptions {
   maxRetries?: number;
   /** Turn thinking on or off (absent = the model's default). */
   reasoning?: Reasoning;
+  /**
+   * Cache the system prompt between requests (default true). Every request is the same system
+   * prompt plus a new page snapshot, so the breakpoint goes on the system prompt: the part that
+   * repeats. Prompts shorter than the model's minimum (512 to 4096 tokens) are just not cached.
+   */
+  promptCaching?: boolean;
   /** Extra fields merged into the request body. */
   extraBody?: Record<string, unknown>;
   onWarning?: (message: string) => void;
@@ -98,10 +105,10 @@ export class AnthropicBackend implements ChatBackend {
       model: this.opts.model,
       max_tokens: this.opts.maxTokens,
       messages: messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
-      // The system prompt and earlier turns repeat from one action to the next: cache them.
-      cache_control: { type: "ephemeral" },
-      ...(system ? { system } : {}),
     };
+    if (system) {
+      params.system = this.opts.promptCaching === false ? system : [{ type: "text", text: system, cache_control: { type: "ephemeral" } }];
+    }
     if (reasoning === "on") params.thinking = { type: "adaptive", display: "summarized" };
     else if (reasoning === "off") params.thinking = { type: "disabled" };
     if (responseFormat?.type === "json_schema") {

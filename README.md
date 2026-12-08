@@ -53,7 +53,7 @@ Every `explore` and `probe` takes a model in one of these forms:
 | The scripted fake (no LLM) | `--model scripted:bench/cases/login.decisions.json` |
 | Nothing | uses `defaultModel` from the config |
 
-Presets (default endpoint): `ollama` (localhost:11434, native API), `lmstudio` (localhost:1234), `llamacpp` (localhost:8080), `vllm` (localhost:8000), `strata` (127.0.0.1:8080; [Strata](https://github.com/Niko1221/Strata) needs a key only if you turned one on: `--api-key-env STRATA_API_KEY`), `openai`, `openrouter` (key from `OPENAI_API_KEY` / `OPENROUTER_API_KEY`), `anthropic` (Claude through Anthropic's own API; key from `ANTHROPIC_API_KEY`, or none after `ant auth login`).
+Presets (default endpoint): `ollama` (localhost:11434, native API), `lmstudio` (localhost:1234), `llamacpp` (localhost:8080), `vllm` (localhost:8000), `strata` (127.0.0.1:8080; [Strata](https://github.com/Niko1221/Strata) needs a key only if you turned one on: `--api-key-env STRATA_API_KEY`), `openai`, `openrouter` (key from `OPENAI_API_KEY` / `OPENROUTER_API_KEY`), `anthropic` (Claude through Anthropic's own API; key from `ANTHROPIC_API_KEY`, or none after `ant auth login`; the system prompt is cached between requests unless you untick **Prompt caching** on the provider, or set `promptCaching: false` in the config).
 
 `ollama` talks to Ollama's native API on purpose: Ollama's OpenAI-compatible endpoint silently cuts prompts to 2048 tokens, which is less than many page snapshots. Set the context with `--context-length` (default 8192).
 

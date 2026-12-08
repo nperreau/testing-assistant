@@ -24,6 +24,8 @@ export const ProviderSchema = z.object({
   contextLength: z.number().int().positive().optional(),
   /** openai-compatible, anthropic: the environment variable holding the key. */
   apiKeyEnv: z.string().optional(),
+  /** anthropic: cache the system prompt between requests. Absent = on. */
+  promptCaching: z.boolean().optional(),
 });
 export type Provider = z.infer<typeof ProviderSchema>;
 
@@ -535,6 +537,7 @@ export function modelFor(
     contextLength: r.contextLength,
     apiKeyEnv: p.apiKeyEnv,
     reasoning: r.reasoning,
+    promptCaching: p.promptCaching,
   });
   const config = ConfigSchema.parse({});
   const m = createModel(sel, config, { onWarning });

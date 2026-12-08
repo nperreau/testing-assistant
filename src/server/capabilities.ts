@@ -185,6 +185,7 @@ export async function testModel(p: Provider, model: string, signal?: AbortSignal
       endpoint: p.endpoint,
       model,
       apiKeyEnv: p.apiKeyEnv,
+      promptCaching: p.promptCaching,
       json: "native-schema",
       reasoning: "on",
       maxTokens: 4096,

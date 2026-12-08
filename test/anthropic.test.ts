@@ -114,12 +114,13 @@ describe("Anthropic backend", () => {
     );
     const req = seen[0]!;
     expect(req.headers.authorization).toBe("Bearer sk-ant-test");
-    expect(req.body.system).toBe("You are a tester.");
+    // Prompt caching is on by default: one breakpoint, on the system prompt (the part that repeats).
+    expect(req.body.system).toEqual([{ type: "text", text: "You are a tester.", cache_control: { type: "ephemeral" } }]);
+    expect(req.body).not.toHaveProperty("cache_control");
     expect(req.body.messages).toEqual([{ role: "user", content: "Go" }]);
     expect(req.body.max_tokens).toBe(1024);
     expect(req.body).not.toHaveProperty("temperature");
     expect(req.body).not.toHaveProperty("thinking");
-    expect(req.body.cache_control).toEqual({ type: "ephemeral" });
     const format = (req.body.output_config as { format: { type: string; schema: Record<string, unknown> } }).format;
     expect(format.type).toBe("json_schema");
     expect(format.schema.additionalProperties).toBe(false); // made strict by the SDK helper
@@ -137,6 +138,15 @@ describe("Anthropic backend", () => {
     const sent = (seen[0]!.body.output_config as { format: { schema: { anyOf?: { additionalProperties?: boolean }[] } } }).format.schema;
     expect(sent.anyOf).toHaveLength(schema.oneOf.length);
     for (const branch of sent.anyOf!) expect(branch.additionalProperties).toBe(false);
+  });
+
+  test("prompt caching off: the system prompt goes as plain text, no breakpoint anywhere", async () => {
+    await backend({ promptCaching: false }).chat([
+      { role: "system", content: "You are a tester." },
+      { role: "user", content: "Go" },
+    ]);
+    expect(seen[0]!.body.system).toBe("You are a tester.");
+    expect(JSON.stringify(seen[0]!.body)).not.toMatch(/cache_control/);
   });
 
   test("json-mode and prompt-only send no format", async () => {
@@ -304,9 +314,17 @@ describe("Anthropic provider", () => {
 
     const { model } = modelFor({ profileId }, store.get(), () => {});
     expect(model).toBeInstanceOf(LlmDecisionModel);
-    await (model as LlmDecisionModel).askJson([{ role: "user", content: "Go" }], z.object({ ok: z.boolean() }), { name: "x", what: "thing" });
+    await (model as LlmDecisionModel).askJson([{ role: "system", content: "Sys" }, { role: "user", content: "Go" }], z.object({ ok: z.boolean() }), { name: "x", what: "thing" });
     expect(seen.at(-1)!.headers.authorization).toBe("Bearer sk-ant-saved");
     expect(seen.at(-1)!.body.model).toBe("claude-opus-5-5");
+    expect(JSON.stringify(seen.at(-1)!.body)).toMatch(/cache_control/); // on unless turned off
+
+    // The provider's checkbox turned off reaches the request.
+    const off = store.get().providers.map((p) => (p.id === "anthropic" ? { ...p, promptCaching: false } : p));
+    store.save({ ...store.get(), providers: off });
+    const again = modelFor({ profileId }, store.get(), () => {}).model as LlmDecisionModel;
+    await again.askJson([{ role: "system", content: "Sys" }, { role: "user", content: "Go" }], z.object({ ok: z.boolean() }), { name: "x", what: "thing" });
+    expect(JSON.stringify(seen.at(-1)!.body)).not.toMatch(/cache_control/);
     delete process.env.EXPLORER_TEST_ANTHROPIC_RUN;
   });
 });
