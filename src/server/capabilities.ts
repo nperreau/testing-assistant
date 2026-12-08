@@ -7,6 +7,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createModel, ConfigSchema } from "../config.ts";
 import { LlmDecisionModel } from "../llm/decide.ts";
+import { anthropicClient } from "../llm/backends/anthropic.ts";
 import { probeMessages } from "../llm/probe.ts";
 import { ModelError } from "../llm/types.ts";
 import type { Capabilities, Capability, ModelInfo } from "./profiles.ts";
@@ -16,6 +17,7 @@ const yesNo = (b: boolean): Capability => ({ value: b ? "yes" : "no", source: "s
 
 /** Asks the provider about one model. Never throws: what can't be found stays unknown. */
 export async function describeModel(p: Provider, model: string, timeoutMs = 5000): Promise<ModelInfo> {
+  if (p.kind === "anthropic") return describeAnthropic(p, model, timeoutMs);
   const base = p.endpoint.replace(/\/+$/, "");
   const key = p.apiKeyEnv ? process.env[p.apiKeyEnv] : undefined;
   const headers: Record<string, string> = key ? { authorization: `Bearer ${key}` } : {};
@@ -56,6 +58,40 @@ export async function describeModel(p: Provider, model: string, timeoutMs = 5000
     if (typeof props.modalities?.vision === "boolean") info.capabilities.vision = yesNo(props.modalities.vision);
   }
   return info;
+}
+
+/** Anthropic's Models API describes each model: context, vision, thinking, structured outputs. */
+async function describeAnthropic(p: Provider, model: string, timeoutMs: number): Promise<ModelInfo> {
+  const key = p.apiKeyEnv ? process.env[p.apiKeyEnv] || undefined : undefined;
+  try {
+    const m = await anthropicClient({ endpoint: p.endpoint, apiKey: key, timeoutMs, maxRetries: 0 }).models.retrieve(model);
+    return fromAnthropic(m);
+  } catch {
+    return { capabilities: {} };
+  }
+}
+
+interface AnthropicModel {
+  display_name?: string;
+  max_input_tokens?: number | null;
+  capabilities?: {
+    image_input?: { supported?: boolean };
+    thinking?: { supported?: boolean };
+    structured_outputs?: { supported?: boolean };
+  } | null;
+}
+
+export function fromAnthropic(m: AnthropicModel): ModelInfo {
+  const capabilities: Capabilities = {};
+  const c = m.capabilities;
+  if (typeof c?.image_input?.supported === "boolean") capabilities.vision = yesNo(c.image_input.supported);
+  if (typeof c?.thinking?.supported === "boolean") capabilities.reasoning = yesNo(c.thinking.supported);
+  if (typeof c?.structured_outputs?.supported === "boolean") capabilities.structured = yesNo(c.structured_outputs.supported);
+  return {
+    capabilities,
+    ...(m.max_input_tokens ? { contextMax: m.max_input_tokens } : {}),
+    ...(m.display_name ? { detail: m.display_name } : {}),
+  };
 }
 
 interface OllamaShow {
@@ -145,7 +181,7 @@ export async function testModel(p: Provider, model: string, signal?: AbortSignal
   const warnings: string[] = [];
   const m = createModel(
     {
-      provider: p.kind === "ollama" ? "ollama" : "openai-compatible",
+      provider: p.kind,
       endpoint: p.endpoint,
       model,
       apiKeyEnv: p.apiKeyEnv,

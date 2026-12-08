@@ -153,7 +153,7 @@ interface DecisionModel {                // what the agent calls
 - `openai-compatible`: `/v1/chat/completions`. Covers LM Studio, llama.cpp server, vLLM and hosted APIs.
 - `ollama`: Ollama's native `/api/chat`, with `num_ctx` per request (`contextLength`, default 8192). **Not** Ollama's OpenAI-compatible endpoint: measured on 2026-12-02, it silently truncates every prompt to 2048 tokens and ignores per-request context settings; the catalog page (4.7k tokens) arrived cut in half with no error. The decision layer also warns when a server counts far fewer prompt tokens than were sent.
 - `scripted`: replays a fixed list of decisions from a file. Tests the harness with no model at all, so failures in real runs belong to the model, not the harness.
-- Hosted adapters (Anthropic, OpenAI, …) can be added later behind the same interface.
+- `anthropic`: Anthropic's Messages API (Claude) through the official SDK (`@anthropic-ai/sdk`). System messages go in the top-level `system` field; `native-schema` sends the schema as `output_config.format`, made strict by the SDK's helper (`json-mode` has no equivalent and sends nothing); no temperature, since current Claude models reject sampling parameters; reasoning on = `thinking: {type: "adaptive", display: "summarized"}`, off = `disabled` (models whose thinking can't be turned off refuse it: dropped once with a warning); the prompt is cached (`cache_control`), and cached tokens count as prompt tokens; a safety refusal (`stop_reason: "refusal"`) fails the step without retries. The key comes from the provider's variable (`ANTHROPIC_API_KEY`), or, with none set, the SDK finds the profile `ant auth login` stored. Model lists and capabilities (vision, thinking, structured outputs, context) come from the Models API. Server-side refusal fallbacks are not used: the model is the user's choice.
 
 **JSON strategies** (how valid JSON is obtained)
 
@@ -169,7 +169,8 @@ Every strategy validates with Zod. On failure, the Zod error is sent back to the
 
 ```
 --provider <preset> --model <id> [--endpoint URL]   ad hoc, no config: ollama, lmstudio, llamacpp, vllm,
-                                                     openai, openrouter, openai-compatible (needs --endpoint)
+                                                     strata, openai, openrouter, anthropic,
+                                                     openai-compatible (needs --endpoint)
 --model <name>                                       an entry under models: in explorer.config.yaml
 --model scripted:<file>                              the scripted fake
 (nothing)                                            defaultModel from the config
@@ -185,6 +186,7 @@ models:
   qwen-7b:  { backend: ollama, model: qwen2.5:7b, contextLength: 8192, json: auto }
   my-vllm:  { backend: openai-compatible, endpoint: http://gpu-box:8000/v1, model: Qwen/Qwen2.5-14B-Instruct }
   gpt-mini: { backend: openai-compatible, provider: openai, model: gpt-4.1-mini, apiKeyEnv: OPENAI_API_KEY }
+  claude:   { backend: anthropic, model: claude-opus-5-5, reasoning: on, maxTokens: 4096 }
   scripted: { backend: scripted, file: bench/cases/login.decisions.json }
 ```
 

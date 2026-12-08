@@ -15,6 +15,7 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "@playwright/test": "1.65.2",
     "playwright": "1.65.2",
     "react": "^19.3.1",

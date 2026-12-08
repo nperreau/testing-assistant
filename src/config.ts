@@ -4,13 +4,14 @@
  * A model comes from one of:
  *   --model scripted:<file>                        the fake model
  *   --model <name>                                 an entry under `models:` in the config
- *   --provider <preset> --model <id> [--endpoint]  any OpenAI-compatible server, no config needed
+ *   --provider <preset> --model <id> [--endpoint]  any OpenAI-compatible server, Ollama or Anthropic, no config needed
  * With no --model / --provider, the config's `defaultModel` is used.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { AnthropicBackend, ANTHROPIC_ENDPOINT } from "./llm/backends/anthropic.ts";
 import { OllamaBackend } from "./llm/backends/ollama.ts";
 import { DEFAULT_LOAD_TIMEOUT_MS, OpenAICompatibleBackend } from "./llm/backends/openai-compatible.ts";
 import { ScriptedModel } from "./llm/backends/scripted.ts";
@@ -19,8 +20,8 @@ import type { DecisionModel, Reasoning } from "./llm/types.ts";
 
 /**
  * Provider presets. `ollama` uses Ollama's native API (its OpenAI-compatible endpoint silently
- * truncates prompts to 2048 tokens); the rest speak OpenAI's chat completions API and differ in
- * default endpoint and key variable.
+ * truncates prompts to 2048 tokens), `anthropic` Anthropic's Messages API (Claude); the rest speak
+ * OpenAI's chat completions API and differ in default endpoint and key variable.
  */
 export const PROVIDERS = {
   ollama: { endpoint: "http://localhost:11434" },
@@ -31,6 +32,8 @@ export const PROVIDERS = {
   strata: { endpoint: "http://127.0.0.1:8080/v1" },
   openai: { endpoint: "https://api.openai.com/v1", apiKeyEnv: "OPENAI_API_KEY" },
   openrouter: { endpoint: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY" },
+  /** Claude. Without the key variable set, the SDK uses the profile from `ant auth login`. */
+  anthropic: { endpoint: ANTHROPIC_ENDPOINT, apiKeyEnv: "ANTHROPIC_API_KEY" },
   "openai-compatible": {},
 } as const satisfies Record<string, { endpoint?: string; apiKeyEnv?: string }>;
 export type ProviderName = keyof typeof PROVIDERS;
@@ -52,7 +55,7 @@ const LlmSettings = {
   extraBody: z.record(z.string(), z.unknown()).optional(),
 };
 
-const OPENAI_PRESETS = Object.keys(PROVIDERS).filter((p) => p !== "ollama") as [ProviderName, ...ProviderName[]];
+const OPENAI_PRESETS = Object.keys(PROVIDERS).filter((p) => p !== "ollama" && p !== "anthropic") as [ProviderName, ...ProviderName[]];
 
 const ModelConfig = z.discriminatedUnion("backend", [
   z.object({ backend: z.literal("scripted"), file: z.string() }),
@@ -62,6 +65,12 @@ const ModelConfig = z.discriminatedUnion("backend", [
     model: z.string(),
     /** Context window per request (Ollama's num_ctx). Page snapshots need room: 8192+ recommended. */
     contextLength: z.number().int().positive().default(8192),
+    ...LlmSettings,
+  }),
+  z.object({
+    backend: z.literal("anthropic"),
+    endpoint: z.string().default(ANTHROPIC_ENDPOINT),
+    model: z.string(),
     ...LlmSettings,
   }),
   z.object({
@@ -131,7 +140,9 @@ export function createModel(sel: ModelSelection, config: Config, opts: CreateMod
     const entry =
       sel.provider === "ollama"
         ? ModelConfig.parse({ backend: "ollama", model: sel.model })
-        : ModelConfig.parse({ backend: "openai-compatible", provider: sel.provider, model: sel.model });
+        : sel.provider === "anthropic"
+          ? ModelConfig.parse({ backend: "anthropic", model: sel.model, apiKeyEnv: PROVIDERS.anthropic.apiKeyEnv })
+          : ModelConfig.parse({ backend: "openai-compatible", provider: sel.provider, model: sel.model });
     if (entry.backend === "scripted") throw new Error("unreachable");
     return buildLlm(`${sel.provider}:${sel.model}`, entry, sel, opts);
   }
@@ -175,6 +186,24 @@ function buildLlm(
       loadTimeoutMs: sel.loadTimeoutMs ?? entry.loadTimeoutMs,
       contextLength: sel.contextLength ?? entry.contextLength,
       extraOptions: entry.extraBody,
+      reasoning,
+      onWarning: opts.onWarning,
+    });
+    return new LlmDecisionModel(id, backend, llmOpts);
+  }
+
+  if (entry.backend === "anthropic") {
+    // No key in the variable is fine: the SDK then looks for one itself (ANTHROPIC_API_KEY, or
+    // the profile `ant auth login` stored), and says so on the first request if there is none.
+    const apiKeyEnv = sel.apiKeyEnv ?? entry.apiKeyEnv;
+    const backend = new AnthropicBackend({
+      endpoint: sel.endpoint ?? entry.endpoint,
+      model: entry.model,
+      apiKey: apiKeyEnv ? process.env[apiKeyEnv] || undefined : undefined,
+      maxTokens: sel.maxTokens ?? entry.maxTokens,
+      timeoutMs: sel.timeoutMs ?? entry.timeoutMs,
+      maxRetries: entry.maxRetries,
+      extraBody: entry.extraBody,
       reasoning,
       onWarning: opts.onWarning,
     });

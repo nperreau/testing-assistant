@@ -43,12 +43,13 @@ const USAGE = `Usage:
 <model> is one of:
   --model scripted:<file>                   the scripted fake model (no LLM)
   --model <name>                            a model defined under "models:" in explorer.config.yaml
-  --provider <provider> --model <model-id>  any OpenAI-compatible server, no config needed
+  --provider <provider> --model <model-id>  a preset or any OpenAI-compatible server, no config needed
   (nothing)                                 "defaultModel" from explorer.config.yaml
 
 Providers: ${Object.keys(PROVIDERS).join(", ")}
   e.g. --provider ollama --model qwen2.5:7b
        --provider openai-compatible --endpoint http://my-box:8000/v1 --model my-model
+       --provider anthropic --model claude-opus-5-5   (key: ANTHROPIC_API_KEY, or none after "ant auth login")
   "ollama" uses Ollama's native API: its OpenAI-compatible endpoint cuts prompts to 2048 tokens.
 
 Model options (override the config entry):

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { createModel, ConfigSchema, type ModelSelection } from "../config.ts";
 import { JsonStrategy } from "../llm/decide.ts";
+import { anthropicClient, anthropicErrorText, ANTHROPIC_ENDPOINT } from "../llm/backends/anthropic.ts";
 import { ScriptedModel } from "../llm/backends/scripted.ts";
 import type { DecisionModel } from "../llm/types.ts";
 import { normalizeOpenAiEndpoint } from "../llm/endpoint.ts";
@@ -16,12 +17,12 @@ import { CAPABILITIES, newProfileId, OLLAMA_DEFAULT_CONTEXT, prefill, profileNam
 export const ProviderSchema = z.object({
   id: z.string().regex(/^[a-z0-9-]+$/),
   name: z.string().min(1),
-  kind: z.enum(["ollama", "openai-compatible"]),
+  kind: z.enum(["ollama", "openai-compatible", "anthropic"]),
   endpoint: z.string().min(1),
   enabled: z.boolean(),
   /** Ollama only: context window per request. Old settings; profiles have their own now. */
   contextLength: z.number().int().positive().optional(),
-  /** openai-compatible: the environment variable holding the key. */
+  /** openai-compatible, anthropic: the environment variable holding the key. */
   apiKeyEnv: z.string().optional(),
 });
 export type Provider = z.infer<typeof ProviderSchema>;
@@ -108,6 +109,7 @@ export const DEFAULT_PROVIDERS: Provider[] = [
   { id: "strata", name: "Strata", kind: "openai-compatible", endpoint: "http://127.0.0.1:8080/v1", enabled: false },
   { id: "openai", name: "OpenAI", kind: "openai-compatible", endpoint: "https://api.openai.com/v1", enabled: false, apiKeyEnv: "OPENAI_API_KEY" },
   { id: "openrouter", name: "OpenRouter", kind: "openai-compatible", endpoint: "https://openrouter.ai/api/v1", enabled: false, apiKeyEnv: "OPENROUTER_API_KEY" },
+  { id: "anthropic", name: "Anthropic (Claude)", kind: "anthropic", endpoint: ANTHROPIC_ENDPOINT, enabled: false, apiKeyEnv: "ANTHROPIC_API_KEY" },
 ];
 
 /** What the browser gets: settings plus, per provider, whether a key is stored. */
@@ -188,7 +190,7 @@ export class SettingsStore {
     }
     for (const [id, key] of Object.entries(apiKeys)) {
       const p = s.providers.find((x) => x.id === id);
-      if (!p || p.kind !== "openai-compatible") continue;
+      if (!p || p.kind === "ollama") continue;
       p.apiKeyEnv ??= `EXPLORER_KEY_${id.toUpperCase().replace(/-/g, "_")}`;
       writeEnvValue(this.secretsFile, p.apiKeyEnv, key);
       if (key) process.env[p.apiKeyEnv] = key;
@@ -278,6 +280,7 @@ export async function listModels(p: Provider, timeoutMs = 4000, apiKey?: string)
           .sort((a, b) => a.id.localeCompare(b.id)),
       };
     }
+    if (p.kind === "anthropic") return await anthropicModels(p, timeoutMs, apiKey);
     const headers: Record<string, string> = {};
     const key = apiKey || (p.apiKeyEnv ? process.env[p.apiKeyEnv] : undefined);
     if (key) headers.authorization = `Bearer ${key}`;
@@ -310,6 +313,21 @@ export async function listModels(p: Provider, timeoutMs = 4000, apiKey?: string)
     return { providerId: p.id, ok: true, models };
   } catch (e) {
     return { providerId: p.id, ok: false, models: [], error: networkError(e) };
+  }
+}
+
+/** Anthropic's Models API, newest first; retired models left out. */
+async function anthropicModels(p: Provider, timeoutMs: number, apiKey?: string): Promise<ProviderModels> {
+  const client = anthropicClient({ endpoint: p.endpoint, apiKey: apiKey || (p.apiKeyEnv ? process.env[p.apiKeyEnv] : undefined) || undefined, timeoutMs, maxRetries: 0 });
+  try {
+    const models: ProviderModels["models"] = [];
+    for await (const m of client.models.list({ limit: 100 })) {
+      if (m.lifecycle === "retired") continue;
+      models.push({ id: m.id, detail: m.lifecycle === "deprecated" ? `${m.display_name} · deprecated` : m.display_name });
+    }
+    return { providerId: p.id, ok: true, models };
+  } catch (e) {
+    return { providerId: p.id, ok: false, models: [], error: anthropicErrorText(e) };
   }
 }
 
@@ -508,7 +526,7 @@ export function modelFor(
   if (!p.enabled) throw new UnknownProfile(`the model profile "${profile.name}" uses ${p.name}, which is turned off in the settings`);
   const r = resolveProfile(profile, settings);
   const sel = override({
-    provider: p.kind === "ollama" ? "ollama" : "openai-compatible",
+    provider: p.kind,
     endpoint: p.endpoint,
     model: profile.model,
     json: r.json,

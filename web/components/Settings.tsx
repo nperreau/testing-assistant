@@ -16,6 +16,8 @@ interface Props {
   onError(e: unknown): void;
 }
 
+const KIND_LABELS: Record<Provider["kind"], string> = { ollama: "Ollama API", "openai-compatible": "OpenAI-compatible", anthropic: "Anthropic API" };
+
 const TABS = [
   { id: "appearance", label: "Appearance" },
   { id: "models", label: "Model profiles" },
@@ -124,7 +126,7 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, onCl
         <section className="settings-panel" role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden={tab !== "providers"}>
           <h4>AI providers</h4>
           <p className="muted small">
-            Turn on the servers you use, then make a model profile for each model you want to run, in Model profiles. Ollama is called through its native API (its OpenAI-style endpoint cuts long prompts to 2048 tokens).
+            Turn on the servers you use, then make a model profile for each model you want to run, in Model profiles. Ollama is called through its native API (its OpenAI-style endpoint cuts long prompts to 2048 tokens). Anthropic (Claude) takes an API key from console.anthropic.com, or none if you signed in with <code>ant auth login</code>.
           </p>
           <div className="providers">
             {s.providers.map((p) => {
@@ -137,7 +139,7 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, onCl
                       <span />
                     </label>
                     <input className="provider-name" value={p.name} onChange={(e) => setProvider(p.id, { name: e.target.value })} aria-label="Provider name" />
-                    <span className="chip">{p.kind === "ollama" ? "Ollama API" : "OpenAI-compatible"}</span>
+                    <span className="chip">{KIND_LABELS[p.kind]}</span>
                     <div className="spacer" />
                     <button className="btn ghost small" onClick={() => void check(p)} disabled={c === "checking"}>
                       {c === "checking" ? "Checking…" : "Test"}
@@ -151,7 +153,7 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, onCl
                   {p.enabled && (
                     <div className="provider-body">
                       <label className="field">
-                        <span>{p.kind === "ollama" ? "Endpoint" : "API link (any form: localhost:1234, …/v1, …/v1/chat/completions)"}</span>
+                        <span>{p.kind === "openai-compatible" ? "API link (any form: localhost:1234, …/v1, …/v1/chat/completions)" : "Endpoint"}</span>
                         <input value={p.endpoint} onChange={(e) => setProvider(p.id, { endpoint: e.target.value })} />
                       </label>
                       {p.kind === "ollama" ? null : (
@@ -160,7 +162,9 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, onCl
                           <input
                             type="password"
                             autoComplete="off"
-                            placeholder={p.hasKey ? "•••••• (type to replace)" : "not needed for local servers"}
+                            placeholder={
+                              p.hasKey ? "•••••• (type to replace)" : p.kind === "anthropic" ? "sk-ant-… (or sign in with: ant auth login)" : "not needed for local servers"
+                            }
                             value={keys[p.id] ?? ""}
                             onChange={(e) => setKeys({ ...keys, [p.id]: e.target.value })}
                           />
