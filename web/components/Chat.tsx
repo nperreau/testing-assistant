@@ -104,7 +104,8 @@ export function Chat(props: Props) {
   const [starting, setStarting] = useState(false);
   /** The event whose screenshot is open. */
   const [imageAt, setImageAt] = useState<number | null>(null);
-  const [prompt, setPrompt] = useState<{ n: number; entry?: DecisionLogEntry; error?: string } | null>(null);
+  /** A decision's log, open in a dialog: all the model saw, or (`shot`) only the screenshot it asked for. */
+  const [prompt, setPrompt] = useState<{ n: number; view?: "shot"; entry?: DecisionLogEntry; error?: string } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -235,12 +236,12 @@ export function Chat(props: Props) {
     });
   };
 
-  const openPrompt = (n: number) => {
+  const openPrompt = (n: number, view?: "shot") => {
     if (!runId) return;
-    setPrompt({ n });
+    setPrompt({ n, view });
     api.decision(testId, runId, n).then(
-      (entry) => setPrompt({ n, entry }),
-      (e) => setPrompt({ n, error: String(e) }),
+      (entry) => setPrompt((p) => (p?.n === n ? { ...p, entry } : p)),
+      (e) => setPrompt((p) => (p?.n === n ? { ...p, error: String(e) } : p)),
     );
   };
 
@@ -314,6 +315,7 @@ export function Chat(props: Props) {
           shots={shots}
           onImage={setImageAt}
           onPrompt={openPrompt}
+          onSentShot={(n) => openPrompt(n, "shot")}
         />
       </div>
 
@@ -403,10 +405,23 @@ export function Chat(props: Props) {
         <ShotViewer shots={shots} at={imageAt} onGo={setImageAt} onClose={() => setImageAt(null)} />
       )}
       {prompt && (
-        <Modal title={`What the model saw (decision ${prompt.n + 1})`} onClose={() => setPrompt(null)} wide>
+        <Modal
+          title={prompt.view === "shot" ? `Screenshot sent to the model (decision ${prompt.n + 1})` : `What the model saw (decision ${prompt.n + 1})`}
+          onClose={() => setPrompt(null)}
+          wide
+        >
           {prompt.error && <p className="error-text">{prompt.error}</p>}
           {!prompt.entry && !prompt.error && <p className="muted">Loading…</p>}
-          {prompt.entry && <PromptView entry={prompt.entry} shotUrl={(f) => (runId ? api.shotUrl(testId, runId, f) : undefined)} />}
+          {prompt.entry &&
+            (prompt.view === "shot" ? (
+              <SentShotView
+                entry={prompt.entry}
+                shotUrl={(f) => (runId ? api.shotUrl(testId, runId, f) : undefined)}
+                onShowAll={() => setPrompt({ ...prompt, view: undefined })}
+              />
+            ) : (
+              <PromptView entry={prompt.entry} shotUrl={(f) => (runId ? api.shotUrl(testId, runId, f) : undefined)} />
+            ))}
         </Modal>
       )}
     </section>
@@ -665,6 +680,38 @@ function MessageImages({ m, shotUrl }: { m: LoggedMessage; shotUrl: (file: strin
   );
 }
 
+/** The screenshot the model asked for (the one on the message after its request), full width. */
+function SentShotView({ entry, shotUrl, onShowAll }: { entry: DecisionLogEntry; shotUrl: (file: string) => string | undefined; onShowAll(): void }) {
+  const asked = entry.messages.findIndex((m) => m.role === "assistant");
+  const images = asked >= 0 ? entry.messages.slice(asked + 1).flatMap((m) => m.images ?? []) : [];
+  const urls = images.map((img) => (img.file ? shotUrl(img.file) : undefined));
+  return (
+    <div className="sent-shot">
+      {images.length === 0 ? (
+        <p className="muted">No screenshot could be taken for this decision: the model answered from the page text.</p>
+      ) : (
+        urls.map((url, i) =>
+          url ? (
+            <a key={i} href={url} target="_blank" rel="noreferrer" title="Open full size in a new tab">
+              <img src={url} alt="The screenshot sent to the model (secrets masked)" />
+            </a>
+          ) : (
+            <p key={i} className="muted">
+              A screenshot was sent, but it wasn't saved.
+            </p>
+          ),
+        )
+      )}
+      <p className="muted small">
+        As the model got it, with secrets masked.{" "}
+        <button className="link small" onClick={onShowAll}>
+          Show everything the model saw
+        </button>
+      </p>
+    </div>
+  );
+}
+
 function PromptView({ entry, shotUrl }: { entry: DecisionLogEntry; shotUrl: (file: string) => string | undefined }) {
   const firstUser = entry.messages.findIndex((m) => m.role === "user");
   const user = entry.messages[firstUser];
@@ -725,9 +772,11 @@ interface MessagesProps {
   /** Open the screenshot of the event at this index. */
   onImage(eventIndex: number): void;
   onPrompt(n: number): void;
+  /** Show the screenshot the model asked for in this decision. */
+  onSentShot(n: number): void;
 }
 
-function Messages({ events, thinking, activity, reasoning, allPassed, live, testId, runId, shots, onImage, onPrompt }: MessagesProps) {
+function Messages({ events, thinking, activity, reasoning, allPassed, live, testId, runId, shots, onImage, onPrompt, onSentShot }: MessagesProps) {
   const out: React.ReactNode[] = [];
   // Model calls by decision index; each is shown once, with the action, retry or step result it led to.
   const decided = new Map<number, DecidedEvent>();
@@ -742,7 +791,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
     shown.add(d.decision);
     return (
       <>
-        {d.askedForScreenshot && <ScreenshotAsked got={d.askedForScreenshot} />}
+        {d.askedForScreenshot && <ScreenshotAsked got={d.askedForScreenshot} onOpen={() => onSentShot(d.decision)} />}
         <TokenChip usage={d.usage} />
         {d.reasoning && <Thought text={d.reasoning} tokens={d.usage?.reasoningTokens} />}
       </>
@@ -1232,24 +1281,32 @@ function usageText(u: Usage | undefined): string {
 }
 
 /** A small camera: the model asked to see the page before deciding. */
-function ScreenshotAsked({ got }: { got: "sent" | "unavailable" }) {
-  const title =
-    got === "sent"
-      ? "The model asked for a screenshot of the page, and got one before answering"
-      : "The model asked for a screenshot of the page, but none could be taken: it answered from the page text";
+function ScreenshotAsked({ got, onOpen }: { got: "sent" | "unavailable"; onOpen(): void }) {
+  const icon = (
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <path
+        d="M5.5 3 4.6 4.5H3A1.5 1.5 0 0 0 1.5 6v6A1.5 1.5 0 0 0 3 13.5h10a1.5 1.5 0 0 0 1.5-1.5V6A1.5 1.5 0 0 0 13 4.5h-1.6L10.5 3z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="8.8" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  );
+  if (got === "unavailable") {
+    const title = "The model asked for a screenshot of the page, but none could be taken: it answered from the page text";
+    return (
+      <span className="chip shot-asked warn" title={title} aria-label={title} role="img">
+        {icon}
+      </span>
+    );
+  }
+  const title = "The model asked for a screenshot of the page, and got one before answering.\nClick to see the screenshot it was sent.";
   return (
-    <span className={`chip shot-asked${got === "unavailable" ? " warn" : ""}`} title={title} aria-label={title} role="img">
-      <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-        <path
-          d="M5.5 3 4.6 4.5H3A1.5 1.5 0 0 0 1.5 6v6A1.5 1.5 0 0 0 3 13.5h10a1.5 1.5 0 0 0 1.5-1.5V6A1.5 1.5 0 0 0 13 4.5h-1.6L10.5 3z"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.3"
-          strokeLinejoin="round"
-        />
-        <circle cx="8" cy="8.8" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
-      </svg>
-    </span>
+    <button type="button" className="chip shot-asked" title={title} aria-label="Show the screenshot sent to the model" onClick={onOpen}>
+      {icon}
+    </button>
   );
 }
 
