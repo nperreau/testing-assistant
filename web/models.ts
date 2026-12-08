@@ -9,6 +9,9 @@ export const CHOICE_KEY = "testing-assistant.profile";
 
 export interface ProfileOption {
   id: string;
+  /** The profile's name. */
+  name: string;
+  /** The name, with the problem when there is one (for a native <select>). */
   label: string;
   /** Why it can't run right now (provider off or removed, model gone from the server). */
   problem?: string;
@@ -39,7 +42,7 @@ export function profileGroups(models: ProviderModels[] | null, settings: PublicS
     let g = out.find((x) => x.group === group);
     if (!g) out.push((g = { group, items: [] }));
     const problem = profileProblem(p, models, settings);
-    g.items.push({ id: p.id, label: problem ? `${p.name}  (${problem})` : p.name, problem });
+    g.items.push({ id: p.id, name: p.name, label: problem ? `${p.name}  (${problem})` : p.name, problem });
   }
   return out;
 }

@@ -12,6 +12,7 @@ import {
 } from "../api.ts";
 import { describeAction, locatorCode, narrateAction, timeAgo } from "../describe.ts";
 import { Modal } from "./Modal.tsx";
+import { ModelPicker } from "./ModelPicker.tsx";
 import { CHOICE_KEY, firstRunnable, profileGroups, savedChoice } from "../models.ts";
 
 type TraceAction = Trace["steps"][number]["actions"][number];
@@ -74,9 +75,6 @@ interface Props {
   onError(e: unknown): void;
 }
 
-const ADD_MODEL = "__add_model__";
-/** The picker's entry for recording the test yourself, in the browser. */
-const HUMAN = "__human__";
 /** Remembers whether the person last picked themselves (the profile choice is kept apart). */
 const DECIDER_KEY = "testing-assistant.decider";
 
@@ -321,54 +319,18 @@ export function Chat(props: Props) {
 
       <footer className="composer">
         <div className="composer-row">
-          <select
-            className="model-select"
-            value={human ? HUMAN : choice}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === ADD_MODEL) props.onAddModel();
-              else if (v === HUMAN) setHuman(true);
-              else {
-                setHuman(false);
-                setChoice(v);
-              }
+          <ModelPicker
+            groups={options}
+            choice={choice}
+            human={human}
+            onPick={(id) => {
+              setHuman(false);
+              setChoice(id);
             }}
-            aria-label="Model"
-            title={human ? "You pick each action yourself, in the browser window" : picked?.problem}
-          >
-            {options.length === 0 && <option value="">No model profiles yet</option>}
-            {options.map((g) => (
-              <optgroup key={g.group} label={g.group}>
-                {g.items.map((i) => (
-                  <option key={i.id} value={i.id} disabled={!!i.problem && i.id !== choice}>
-                    {i.label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-            <optgroup label="Without a model">
-              <option value={HUMAN}>Me, in the browser</option>
-            </optgroup>
-            <option value={ADD_MODEL}>+ Add model profile…</option>
-          </select>
-          <button
-            className="icon gear"
-            onClick={() => picked && props.onConfigureModel(picked.id)}
-            disabled={human || !picked}
-            title={human ? "No model to configure: you pick each action yourself" : picked ? `Configure ${picked.label}` : "No model profile picked"}
-            aria-label="Configure the model profile"
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-              <path
-                d="M6.9 1.5h2.2l.35 1.75a5 5 0 0 1 1.2.7l1.7-.57 1.1 1.9-1.35 1.18a5 5 0 0 1 0 1.38l1.35 1.18-1.1 1.9-1.7-.57a5 5 0 0 1-1.2.7L9.1 14.5H6.9l-.35-1.75a5 5 0 0 1-1.2-.7l-1.7.57-1.1-1.9 1.35-1.18a5 5 0 0 1 0-1.38L2.55 4.98l1.1-1.9 1.7.57a5 5 0 0 1 1.2-.7z"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.2"
-                strokeLinejoin="round"
-              />
-              <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" strokeWidth="1.2" />
-            </svg>
-          </button>
+            onPickHuman={() => setHuman(true)}
+            onAdd={props.onAddModel}
+            onConfigure={props.onConfigureModel}
+          />
           <button className="icon" title="Look for models again" onClick={props.onRefreshModels}>
             ⟳
           </button>
