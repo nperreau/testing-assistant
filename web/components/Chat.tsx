@@ -12,7 +12,6 @@ import {
 } from "../api.ts";
 import { describeAction, locatorCode, narrateAction, timeAgo } from "../describe.ts";
 import { Modal } from "./Modal.tsx";
-import { ConnectDialog } from "./Connect.tsx";
 import { CHOICE_KEY, firstRunnable, profileGroups, savedChoice } from "../models.ts";
 
 type TraceAction = Trace["steps"][number]["actions"][number];
@@ -68,13 +67,13 @@ interface Props {
   onOpenSettings(): void;
   /** Opens Settings → Model profiles on "Add model profile". */
   onAddModel(): void;
-  onSettingsChanged(s: PublicSettings): void;
+  /** Opens Settings → Model profiles on this profile's settings. */
+  onConfigureModel(profileId: string): void;
   onRun(choice: RunChoice, opts: RunOptions): Promise<RunMeta | null>;
   onRunClosed(): void;
   onError(e: unknown): void;
 }
 
-const ADD_LINK = "__add_link__";
 const ADD_MODEL = "__add_model__";
 /** The picker's entry for recording the test yourself, in the browser. */
 const HUMAN = "__human__";
@@ -108,7 +107,6 @@ export function Chat(props: Props) {
   /** The event whose screenshot is open. */
   const [imageAt, setImageAt] = useState<number | null>(null);
   const [prompt, setPrompt] = useState<{ n: number; entry?: DecisionLogEntry; error?: string } | null>(null);
-  const [connecting, setConnecting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -328,8 +326,7 @@ export function Chat(props: Props) {
             value={human ? HUMAN : choice}
             onChange={(e) => {
               const v = e.target.value;
-              if (v === ADD_LINK) setConnecting(true);
-              else if (v === ADD_MODEL) props.onAddModel();
+              if (v === ADD_MODEL) props.onAddModel();
               else if (v === HUMAN) setHuman(true);
               else {
                 setHuman(false);
@@ -353,8 +350,25 @@ export function Chat(props: Props) {
               <option value={HUMAN}>Me, in the browser</option>
             </optgroup>
             <option value={ADD_MODEL}>+ Add model profile…</option>
-            <option value={ADD_LINK}>+ Add an API link (LM Studio…)</option>
           </select>
+          <button
+            className="icon gear"
+            onClick={() => picked && props.onConfigureModel(picked.id)}
+            disabled={human || !picked}
+            title={human ? "No model to configure: you pick each action yourself" : picked ? `Configure ${picked.label}` : "No model profile picked"}
+            aria-label="Configure the model profile"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path
+                d="M6.9 1.5h2.2l.35 1.75a5 5 0 0 1 1.2.7l1.7-.57 1.1 1.9-1.35 1.18a5 5 0 0 1 0 1.38l1.35 1.18-1.1 1.9-1.7-.57a5 5 0 0 1-1.2.7L9.1 14.5H6.9l-.35-1.75a5 5 0 0 1-1.2-.7l-1.7.57-1.1-1.9 1.35-1.18a5 5 0 0 1 0-1.38L2.55 4.98l1.1-1.9 1.7.57a5 5 0 0 1 1.2-.7z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.2"
+                strokeLinejoin="round"
+              />
+              <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" strokeWidth="1.2" />
+            </svg>
+          </button>
           <button className="icon" title="Look for models again" onClick={props.onRefreshModels}>
             ⟳
           </button>
@@ -423,17 +437,6 @@ export function Chat(props: Props) {
         )}
       </footer>
 
-      {connecting && (
-        <ConnectDialog
-          onClose={() => setConnecting(false)}
-          onConnected={(r) => {
-            setConnecting(false);
-            props.onSettingsChanged(r.settings);
-            setChoice(r.profileId);
-            props.onRefreshModels();
-          }}
-        />
-      )}
       {imageAt !== null && shots.has(imageAt) && (
         <ShotViewer shots={shots} at={imageAt} onGo={setImageAt} onClose={() => setImageAt(null)} />
       )}

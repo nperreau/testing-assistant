@@ -28,6 +28,8 @@ interface Props {
   /** The providers' model lists (null while looking). */
   models: ProviderModels[] | null;
   startAdding?: boolean;
+  /** Open on this profile's settings. */
+  editProfile?: string;
   onError(e: unknown): void;
 }
 
@@ -56,8 +58,10 @@ const JSON_LABELS: Record<Settings["json"], string> = {
 
 const SOURCE_TEXT = { server: "reported by the server", test: "seen in a test", you: "set by you" } as const;
 
-export function ModelsPanel({ settings, profiles, onChange, models, startAdding, onError }: Props) {
-  const [view, setView] = useState<View>(startAdding ? { kind: "pick" } : { kind: "list" });
+export function ModelsPanel({ settings, profiles, onChange, models, startAdding, editProfile, onError }: Props) {
+  const [view, setView] = useState<View>(
+    startAdding ? { kind: "pick" } : editProfile && profiles.some((p) => p.id === editProfile) ? { kind: "edit", id: editProfile, isNew: false } : { kind: "list" },
+  );
   const editing = view.kind === "edit" ? profiles.find((p) => p.id === view.id) : undefined;
 
   const update = (id: string, patch: Patch) =>

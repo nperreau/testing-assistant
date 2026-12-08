@@ -22,7 +22,7 @@ function App() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [models, setModels] = useState<ProviderModels[] | null>(null);
   /** Open settings: on which tab, and whether to start adding a model. */
-  const [settingsOpen, setSettingsOpen] = useState<{ tab?: SettingsTab; addModel?: boolean } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState<{ tab?: SettingsTab; addModel?: boolean; profileId?: string } | null>(null);
   const [squashOpen, setSquashOpen] = useState(false);
   const [toast, setToast] = useState<{ kind: "error" | "info"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -233,7 +233,7 @@ function App() {
             onRefreshModels={refreshModels}
             onOpenSettings={() => setSettingsOpen({})}
             onAddModel={() => setSettingsOpen({ tab: "models", addModel: true })}
-            onSettingsChanged={(s) => setState((st) => (st ? { ...st, settings: s } : st))}
+            onConfigureModel={(profileId) => setSettingsOpen({ tab: "models", profileId })}
             onRun={run}
             onRunClosed={onRunClosed}
             onError={fail}
@@ -251,6 +251,7 @@ function App() {
           models={models}
           initialTab={settingsOpen.tab}
           startAdding={settingsOpen.addModel}
+          editProfile={settingsOpen.profileId}
           onClose={() => setSettingsOpen(null)}
           onSaved={(s) => {
             setState((st) => (st ? { ...st, settings: s } : st));

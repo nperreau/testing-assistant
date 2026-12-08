@@ -11,6 +11,8 @@ interface Props {
   initialTab?: SettingsTab;
   /** Open Model profiles on "Add model profile". */
   startAdding?: boolean;
+  /** Open Model profiles on this profile's settings. */
+  editProfile?: string;
   onClose(): void;
   onSaved(s: PublicSettings): void;
   onError(e: unknown): void;
@@ -33,7 +35,7 @@ const THEMES: { id: Settings["theme"]; label: string; hint: string }[] = [
   { id: "dark", label: "Dark", hint: "Always dark" },
 ];
 
-export function SettingsDialog({ settings, models, initialTab, startAdding, onClose, onSaved, onError }: Props) {
+export function SettingsDialog({ settings, models, initialTab, startAdding, editProfile, onClose, onSaved, onError }: Props) {
   const [s, setS] = useState<PublicSettings>(structuredClone(settings));
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [checks, setChecks] = useState<Record<string, ProviderModels | "checking">>({});
@@ -119,6 +121,7 @@ export function SettingsDialog({ settings, models, initialTab, startAdding, onCl
             onChange={(update) => setS((cur) => ({ ...cur, profiles: update(cur.profiles) }))}
             models={models}
             startAdding={startAdding}
+            editProfile={editProfile}
             onError={onError}
           />
         </section>
