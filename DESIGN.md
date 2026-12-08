@@ -90,7 +90,7 @@ setup:
 
 A request answering HTTP ≥ 400 stops the run. The trace records them under `preconditions.setup`; the compiler will map them to a `beforeEach`. The fixture site has `POST /__reset` (restores data, keeps sessions so saved login states stay valid).
 
-### Where the browser may go
+### Navigation restrictions
 
 The pages of a test stay on its own sites, whoever picks the actions (a model that reads pages which may hold someone else's text, or a person), and in the replay too. So a value typed into a page, a secret variable included, only ever goes to a site the test names.
 
@@ -112,7 +112,7 @@ Enforced on the browser context (`src/browser/guard.ts`), with request intercept
 | `onStepFailure` | `stop` \| `continue`       | `stop`  | After a failed step: end the run, or keep exploring the next steps     |
 | `translate`     | `true` \| `false`          | `true`  | The steps may name things in another language or wording than the site; the model is told (under the current step) to match them to the page's own words and to check texts by ref or as the page shows them |
 
-| `blockHttp`     | `true` \| `false`          | `true`  | Refuse every plain-http request, except to this computer (see "Where the browser may go") |
+| `blockHttp`     | `true` \| `false`          | `true`  | Refuse every plain-http request, except to this computer (see "Navigation restrictions") |
 
 Settings can also be overridden on the CLI (`--on-step-failure continue`). With `continue`, later steps run on whatever page the failed step left behind, so their results may be meaningless; the trace is marked `incomplete` either way.
 

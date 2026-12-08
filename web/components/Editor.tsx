@@ -90,6 +90,36 @@ function AutoGrow(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return <textarea ref={ref} rows={1} {...props} />;
 }
 
+/** One line of what the navigation restrictions are, for the collapsed tab. */
+function navigationStatus(d: Draft): string {
+  const hosts = splitDomains(d.allowedDomains).length;
+  const where = hosts ? `Site + ${hosts} other host${hosts > 1 ? "s" : ""}` : "Site's host only";
+  return `${where} · ${d.blockHttp ? "http blocked" : "http allowed"}`;
+}
+
+/** A settings tab that folds away; whether it is open is remembered across tests and visits. */
+function Collapsible({ id, title, status, children }: { id: string; title: string; status: string; children: React.ReactNode }) {
+  const key = `editor.section.${id}`;
+  const [open, setOpen] = useState(() => localStorage.getItem(key) === "open");
+  return (
+    <details
+      className="collapsible"
+      open={open}
+      onToggle={(e) => {
+        const now = e.currentTarget.open;
+        setOpen(now);
+        localStorage.setItem(key, now ? "open" : "closed");
+      }}
+    >
+      <summary>
+        <span className="collapsible-title">{title}</span>
+        <span className="collapsible-status">{status}</span>
+      </summary>
+      <div className="collapsible-body">{children}</div>
+    </details>
+  );
+}
+
 interface Props {
   draft: Draft;
   /** Takes an updater, so fast successive edits never work on a stale draft. */
@@ -283,70 +313,89 @@ export function Editor({ draft, onChange, dirty, saving, error, advanced, settin
           + Add variable
         </button>
 
-        <h3>Browser sign-in</h3>
-        <label className="check">
-          <input type="checkbox" checked={!!draft.httpAuth} onChange={(e) => setSignIn(e.target.checked)} />
-          <span>The site asks for a user name and password in a box of the browser, not in the page</span>
-        </label>
-        {draft.httpAuth && (
-          <>
+        <h3>Settings</h3>
+        <div className="settings-list">
+          <Collapsible
+            id="sign-in"
+            title="Browser sign-in"
+            status={draft.httpAuth ? `On · ${draft.httpAuth.username} / ${draft.httpAuth.password}` : "Off"}
+          >
+            <label className="check">
+              <input type="checkbox" checked={!!draft.httpAuth} onChange={(e) => setSignIn(e.target.checked)} />
+              <span>The site asks for a user name and password in a box of the browser, not in the page</span>
+            </label>
+            {draft.httpAuth && (
+              <>
+                <p className="muted small">
+                  Company sites often do this (Windows sign-in). The browser fills that box with these variables, and sends them only to the site
+                  URL's host. The user name may need the domain: <code>{"DOMAIN\\user"}</code>.
+                </p>
+                <div className="row">
+                  {(["username", "password"] as const).map((role) => {
+                    const value = draft.httpAuth![role];
+                    return (
+                      <label key={role} className="field">
+                        <span>{role === "username" ? "User name" : "Password (a secret variable)"}</span>
+                        <select value={value} onChange={(e) => setSignInVar(role, e.target.value)}>
+                          {!varNames.includes(value) && <option value={value}>{value} (not under Variables)</option>}
+                          {varNames.map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </Collapsible>
+
+          <Collapsible id="navigation" title="Navigation restrictions" status={navigationStatus(draft)}>
             <p className="muted small">
-              Company sites often do this (Windows sign-in). The browser fills that box with these variables, and sends them only to the site URL's
-              host. The user name may need the domain: <code>{"DOMAIN\\user"}</code>.
+              The pages stay on the site URL's host: a link, a redirect or the AI itself can't take the browser anywhere else, so what is typed into
+              a page (passwords included) only goes to the sites named here.
             </p>
-            <div className="row">
-              {(["username", "password"] as const).map((role) => {
-                const value = draft.httpAuth![role];
-                return (
-                  <label key={role} className="field">
-                    <span>{role === "username" ? "User name" : "Password (a secret variable)"}</span>
-                    <select value={value} onChange={(e) => setSignInVar(role, e.target.value)}>
-                      {!varNames.includes(value) && <option value={value}>{value} (not under Variables)</option>}
-                      {varNames.map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                );
-              })}
+            <label className="field">
+              <span>Also allow these hosts (a sign-in page on another address, a second application)</span>
+              <input
+                value={draft.allowedDomains}
+                onChange={(e) => set({ allowedDomains: e.target.value })}
+                placeholder="login.example.com, *.example.org"
+                aria-label="Also allow these hosts"
+              />
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={draft.blockHttp} onChange={(e) => set({ blockHttp: e.target.checked })} />
+              <span>Block unencrypted http: only https requests leave the browser (a site on this computer, like localhost, is never blocked)</span>
+            </label>
+          </Collapsible>
+
+          <Collapsible id="language" title="Language" status={draft.translate ? "Translate when needed" : "Same as the site"}>
+            <label className="check">
+              <input type="checkbox" checked={draft.translate} onChange={(e) => set({ translate: e.target.checked })} />
+              <span>
+                Translate when needed: the steps may name things in another language than the site, the AI matches them to the words on the page
+              </span>
+            </label>
+          </Collapsible>
+
+          <Collapsible id="on-failure" title="When a step fails" status={draft.onStepFailure === "stop" ? "Stop the run" : "Continue"}>
+            <div className="segmented" role="radiogroup" aria-label="When a step fails">
+              {(["stop", "continue"] as const).map((v) => (
+                <button
+                  key={v}
+                  role="radio"
+                  aria-checked={draft.onStepFailure === v}
+                  className={draft.onStepFailure === v ? "on" : ""}
+                  onClick={() => set({ onStepFailure: v })}
+                >
+                  {v === "stop" ? "Stop the run" : "Continue with the next step"}
+                </button>
+              ))}
             </div>
-          </>
-        )}
-
-        <h3>Where the browser may go</h3>
-        <p className="muted small">
-          The pages stay on the site URL's host: a link, a redirect or the AI itself can't take the browser anywhere else, so what is typed into a
-          page (passwords included) only goes to the sites named here.
-        </p>
-        <label className="field">
-          <span>Also allow these hosts (a sign-in page on another address, a second application)</span>
-          <input
-            value={draft.allowedDomains}
-            onChange={(e) => set({ allowedDomains: e.target.value })}
-            placeholder="login.example.com, *.example.org"
-            aria-label="Also allow these hosts"
-          />
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={draft.blockHttp} onChange={(e) => set({ blockHttp: e.target.checked })} />
-          <span>Block unencrypted http: only https requests leave the browser (a site on this computer, like localhost, is never blocked)</span>
-        </label>
-
-        <h3>Language</h3>
-        <label className="check">
-          <input type="checkbox" checked={draft.translate} onChange={(e) => set({ translate: e.target.checked })} />
-          <span>Translate when needed: the steps may name things in another language than the site, the AI matches them to the words on the page</span>
-        </label>
-
-        <h3>When a step fails</h3>
-        <div className="segmented" role="radiogroup">
-          {(["stop", "continue"] as const).map((v) => (
-            <button key={v} role="radio" aria-checked={draft.onStepFailure === v} className={draft.onStepFailure === v ? "on" : ""} onClick={() => set({ onStepFailure: v })}>
-              {v === "stop" ? "Stop the run" : "Continue with the next step"}
-            </button>
-          ))}
+          </Collapsible>
         </div>
         {advanced.length > 0 && (
           <p className="muted small">This test also uses {advanced.join(", ")} (edit the YAML file to change it).</p>

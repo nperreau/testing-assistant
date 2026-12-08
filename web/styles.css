@@ -474,6 +474,27 @@ details.thought pre {
 }
 
 /* write steps from text */
+/* test editor → settings, as tabs that fold away */
+.settings-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+.collapsible + .collapsible { border-top: 1px solid var(--border); }
+.collapsible > summary {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; user-select: none; list-style: none;
+}
+.collapsible > summary::-webkit-details-marker { display: none; }
+.collapsible > summary::before {
+  content: ""; flex: none; width: 6px; height: 6px; margin: 0 2px;
+  border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg); transition: transform .15s;
+}
+.collapsible[open] > summary::before { transform: rotate(45deg); }
+.collapsible > summary:hover { background: var(--panel-2); }
+.collapsible > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.collapsible-title { font-weight: 600; flex: none; white-space: nowrap; }
+.collapsible-status { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collapsible[open] > summary { background: var(--panel-2); }
+.collapsible-body { padding: 4px 14px 12px 34px; }
+.collapsible-body > :first-child { margin-top: 8px; }
+
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .section-head .btn { color: var(--accent); }
 .paste-text { field-sizing: fixed; height: min(320px, 40vh); overflow: auto; resize: vertical; font-size: 13px; line-height: 1.5; }
