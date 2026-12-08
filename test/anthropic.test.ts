@@ -132,6 +132,22 @@ describe("Anthropic backend", () => {
     });
   });
 
+  test("a screenshot goes as a base64 image block before the text, through the SDK", async () => {
+    await backend().chat([
+      { role: "system", content: "You are a tester." },
+      { role: "user", content: "Page", images: [{ mediaType: "image/jpeg", data: "AAAA", file: "decision-0.jpg" }] },
+    ]);
+    expect(seen[0]!.body.messages).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "AAAA" } },
+          { type: "text", text: "Page" },
+        ],
+      },
+    ]);
+  });
+
   test("the explorer's action schema (a union at the root) is sent strict, as anyOf", async () => {
     const schema = jsonSchemaFor(DecisionSchema) as { oneOf: unknown[] };
     await backend().chat([{ role: "user", content: "Go" }], { type: "json_schema", json_schema: { name: "next_action", schema, strict: false } });
