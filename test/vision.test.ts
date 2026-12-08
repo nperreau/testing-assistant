@@ -273,6 +273,7 @@ describe("runs with a vision model", () => {
     expect(requests.length).toBe(r.stats.decisions);
     expect(requests.every((q) => imagesIn(q) === 1)).toBe(true);
     expect(requests.every((q) => promptOf(q).includes("The attached screenshot shows the visible part of the page"))).toBe(true);
+    expect(requests.some((q) => promptOf(q).includes('{"action":"screenshot"}'))).toBe(false);
     for (const [i, line] of log.entries()) {
       expect(line).not.toMatch(/base64|"data"/);
       const user = (JSON.parse(line) as { messages: ChatMessage[] }).messages.find((m) => m.role === "user")!;
@@ -298,6 +299,8 @@ describe("runs with a vision model", () => {
     const { r, shots, log } = await run("on-request");
     expect(r.trace.status).toBe("complete");
     expect(promptOf(requests[0]!)).toContain('you may reply {"action":"screenshot"}');
+    // Offered again right after the question, as the prompt's last line.
+    expect(promptOf(requests[0]!).trimEnd().split("\n").at(-1)).toBe('If you need to see the page to decide, reply {"action":"screenshot"} instead.');
     expect(imagesIn(requests[0]!)).toBe(0);
     // The second request is the same decision: the request to see, then the picture.
     const second = requests[1]!.body.messages;
