@@ -14,7 +14,7 @@
  * profile `ant auth login` stored).
  */
 import Anthropic from "@anthropic-ai/sdk";
-import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
+import { transformJSONSchema } from "@anthropic-ai/sdk/lib/transform-json-schema";
 import { ModelError, type ChatMessage, type Reasoning } from "../types.ts";
 import { HttpError, ProviderError, refusesReasoning, requestSignal, timeoutText, type ChatBackend, type ChatReply, type OnDelta, type ResponseFormat } from "./openai-compatible.ts";
 
@@ -105,9 +105,11 @@ export class AnthropicBackend implements ChatBackend {
     if (reasoning === "on") params.thinking = { type: "adaptive", display: "summarized" };
     else if (reasoning === "off") params.thinking = { type: "disabled" };
     if (responseFormat?.type === "json_schema") {
-      // The helper makes the schema strict (additionalProperties: false, supported keywords only).
-      const format = jsonSchemaOutputFormat(responseFormat.json_schema.schema as never);
-      params.output_config = { format: { type: "json_schema", schema: format.schema as Record<string, unknown> } };
+      // The SDK's transform makes the schema strict (additionalProperties: false, oneOf → anyOf,
+      // supported keywords only). Not its jsonSchemaOutputFormat helper: that one only takes a
+      // root `type: "object"`, and the action schema is a union of objects.
+      const schema = transformJSONSchema(responseFormat.json_schema.schema as never) as Record<string, unknown>;
+      params.output_config = { format: { type: "json_schema", schema } };
     }
     return { ...params, ...this.opts.extraBody } as Anthropic.MessageCreateParamsNonStreaming;
   }

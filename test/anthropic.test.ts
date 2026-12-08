@@ -12,7 +12,8 @@ import { z } from "zod";
 import { ConfigSchema, createModel } from "../src/config.ts";
 import { AnthropicBackend } from "../src/llm/backends/anthropic.ts";
 import { HttpError, ProviderError } from "../src/llm/backends/openai-compatible.ts";
-import { LlmDecisionModel } from "../src/llm/decide.ts";
+import { DecisionSchema } from "../src/agent/actions.schema.ts";
+import { jsonSchemaFor, LlmDecisionModel } from "../src/llm/decide.ts";
 import { ModelError } from "../src/llm/types.ts";
 import { describeModel } from "../src/server/capabilities.ts";
 import { listModels, modelFor, SettingsStore, type Provider } from "../src/server/settings.ts";
@@ -128,6 +129,14 @@ describe("Anthropic backend", () => {
       truncated: false,
       usage: { promptTokens: 1000, completionTokens: 12, reasoningTokens: 5 },
     });
+  });
+
+  test("the explorer's action schema (a union at the root) is sent strict, as anyOf", async () => {
+    const schema = jsonSchemaFor(DecisionSchema) as { oneOf: unknown[] };
+    await backend().chat([{ role: "user", content: "Go" }], { type: "json_schema", json_schema: { name: "next_action", schema, strict: false } });
+    const sent = (seen[0]!.body.output_config as { format: { schema: { anyOf?: { additionalProperties?: boolean }[] } } }).format.schema;
+    expect(sent.anyOf).toHaveLength(schema.oneOf.length);
+    for (const branch of sent.anyOf!) expect(branch.additionalProperties).toBe(false);
   });
 
   test("json-mode and prompt-only send no format", async () => {
