@@ -349,7 +349,7 @@ export function Chat(props: Props) {
           thinking={thinking}
           activity={activity}
           reasoning={meta?.reasoning}
-          allPassed={!!meta?.stepsTotal && meta.stepsPassed === meta.stepsTotal}
+          closed={closed}
           live={live}
           testId={testId}
           runId={runId}
@@ -820,8 +820,8 @@ interface MessagesProps {
   activity: ActivityEvent | null;
   /** The run's reasoning switch, if it had one. */
   reasoning?: "on" | "off";
-  /** The run is over and every step of the test passed. */
-  allPassed: boolean;
+  /** The run is over and its trace saved (the run-closed event came). */
+  closed: boolean;
   live: boolean;
   testId: string;
   runId: string | null;
@@ -834,7 +834,7 @@ interface MessagesProps {
   onSentShot(n: number): void;
 }
 
-function Messages({ events, thinking, activity, reasoning, allPassed, live, testId, runId, shots, onImage, onPrompt, onSentShot }: MessagesProps) {
+function Messages({ events, thinking, activity, reasoning, closed, live, testId, runId, shots, onImage, onPrompt, onSentShot }: MessagesProps) {
   const out: React.ReactNode[] = [];
   // Model calls by decision index; each is shown once, with the action, retry or step result it led to.
   const decided = new Map<number, DecidedEvent>();
@@ -1122,7 +1122,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
             status={e.status}
             actions={actions}
             steps={steps}
-            allPassed={allPassed}
+            closed={closed}
             testId={testId}
             runId={runId}
           >
@@ -1253,7 +1253,7 @@ function Summary({
   status,
   actions,
   steps,
-  allPassed,
+  closed,
   testId,
   runId,
   children,
@@ -1261,8 +1261,11 @@ function Summary({
   status: string;
   actions: ActionEvent[];
   steps: Map<string, string>;
-  /** The run is over and every step passed: the action list can be exported. */
-  allPassed: boolean;
+  /**
+   * The run is over and its trace saved: the actions it did can be downloaded (the summary comes
+   * just before the trace is written, so not while the run is still closing).
+   */
+  closed: boolean;
   testId: string;
   runId: string | null;
   children: React.ReactNode;
@@ -1273,7 +1276,7 @@ function Summary({
     if (!runId) return;
     setExporting("busy");
     try {
-      downloadJson(`${slug(testId)}.actions.json`, await api.trace(testId, runId));
+      downloadJson(`${slug(testId)}.replay.json`, await api.trace(testId, runId));
       setExporting("idle");
     } catch {
       setExporting("error");
@@ -1323,14 +1326,19 @@ function Summary({
         >
           {copied ? "Copied" : "Copy as text"}
         </button>
-        {allPassed && runId && (
+        {closed && runId && (
           <button
             className="btn ghost small"
             onClick={() => void exportJson()}
             disabled={exporting === "busy"}
-            title="Download the run's action list (steps, actions and locators) as a JSON file"
+            title={
+              (status === "complete"
+                ? "Download the steps and the actions that did them (with their locators) as a JSON file."
+                : "Download what was done before the run stopped as a JSON file: the steps that passed, and the actions that worked in the step that didn't.") +
+              " Replay it without a model: npm run explorer -- replay <file> --env tests/.env"
+            }
           >
-            {exporting === "busy" ? "Exporting…" : "Export JSON"}
+            {exporting === "busy" ? "Downloading…" : "Download replay JSON"}
           </button>
         )}
         {exporting === "error" && <span className="error-text small">Couldn't load this run's actions. Try again.</span>}

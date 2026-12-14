@@ -1,7 +1,7 @@
 /**
  * explorer CLI. See USAGE below.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { AiDecider, type ScreenshotMode } from "./agent/ai-decider.ts";
@@ -32,7 +32,9 @@ const USAGE = `Usage:
                    action in the browser window, then it goes on
   explorer explore <test.yaml> --decider human [--out trace.json] [...]
                    record it yourself: pick each action in the browser window (no model)
-  explorer replay  <trace.json> [--headed] [--base-url URL] [--channel chrome|msedge|firefox|webkit]
+  explorer replay  <trace.json> [--env FILE] [--headed] [--base-url URL] [--channel chrome|msedge|firefox|webkit]
+                   also a file downloaded from the UI ("Download replay JSON"); --env tests/.env
+                   gives its variables' values. An incomplete one replays what worked before it stopped
   explorer probe   <model>
   explorer bench   [--mode e2e|decisions] <models> [--cases a,b] [--runs N] [--prompts v1,v2]
                    [--require-reason true|false] [--out DIR]
@@ -264,6 +266,7 @@ async function cmdReplay(args: string[]) {
       headed: { type: "boolean", default: false },
       "base-url": { type: "string" },
       channel: { type: "string" },
+      env: { type: "string" },
     },
   });
   const tracePath = positionals[0];
@@ -271,13 +274,37 @@ async function cmdReplay(args: string[]) {
   const abs = resolve(tracePath);
   const dir = dirname(abs);
   const trace = TraceSchema.parse(JSON.parse(readFileSync(abs, "utf8")));
-  if (trace.status !== "complete") throw new TestFileError(`${abs} is incomplete and can't be replayed`);
+  const complete = trace.status === "complete";
+  if (!complete) {
+    const done = trace.steps.filter((s) => s.status === "passed").length;
+    const worked = trace.steps.reduce((n, s) => n + s.actions.length, 0);
+    if (!worked) throw new TestFileError(`${abs} is incomplete and has no action that worked: nothing to replay`);
+    warn(`this trace is incomplete: it replays the ${done} of ${trace.steps.length} steps that passed and the actions that worked in the step that didn't, not the whole test`);
+  }
 
+  if (o.env) {
+    const envPath = resolve(o.env);
+    if (!existsSync(envPath)) throw new UsageError(`--env: no file at ${envPath}`);
+    process.loadEnvFile(envPath);
+  }
   loadEnvFiles([dir, process.cwd()]);
-  const { values } = resolveVariables(
-    Object.fromEntries(Object.entries(trace.variables).map(([k, v]) => [k, { from: "env" as const, secret: v.secret }])),
-  );
-  const rel = (p: string | null) => (p === null ? undefined : isAbsolute(p) ? p : resolve(dir, p));
+  let values: Record<string, string>;
+  try {
+    ({ values } = resolveVariables(
+      Object.fromEntries(Object.entries(trace.variables).map(([k, v]) => [k, { from: "env" as const, secret: v.secret }])),
+    ));
+  } catch (e) {
+    // The UI keeps the values in the workspace's .env, not next to a downloaded file.
+    if (e instanceof TestFileError && !o.env) throw new TestFileError(`${e.message}; for a file from the UI, add --env tests/.env`);
+    throw e;
+  }
+  // A saved login state is next to the trace, or (a file downloaded from the UI) where the CLI runs.
+  const rel = (p: string | null) => {
+    if (p === null) return undefined;
+    if (isAbsolute(p)) return p;
+    const here = resolve(dir, p);
+    return existsSync(here) ? here : existsSync(resolve(p)) ? resolve(p) : here;
+  };
   const config = loadConfig();
   const { browser, description } = await launchBrowser({
     channel: o.channel ?? config.browser.channel,
@@ -293,7 +320,8 @@ async function cmdReplay(args: string[]) {
       redactor: new Redactor(values),
       baseURL: o["base-url"],
       useStatePath: rel(trace.preconditions.useState),
-      saveStatePath: rel(trace.saveState),
+      // Only a whole test's end state is worth saving for the tests that start from it.
+      saveStatePath: complete && trace.saveState !== null ? resolve(dir, trace.saveState) : undefined,
       onAction: (id) => console.log(`     ✓ ${id}`),
     });
     console.log(result.passed ? " Passed" : ` ✗ Failed at ${result.failedAction}: ${result.error}`);

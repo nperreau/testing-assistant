@@ -22,6 +22,7 @@ This opens the Testing Assistant in your browser (`http://127.0.0.1:7357`), with
 2. Pick a model at the bottom of the chat and press **Run**.
 3. The assistant posts each step, every action it found (in plain words, with the Playwright locator, its reason, the effect and a screenshot), the attempts that didn't work and why, and finally the list of actions per step. **What the model saw** shows the exact prompt and answer for any decision.
 4. Switch models and run again; every run stays in the run history at the top of the chat.
+5. At the end of a run, **Download replay JSON** (under the list of actions) saves what was done as `<test>.replay.json`: the steps, the actions and their locators, with `{{NAME}}` in place of the values. Replay it with no model: `npm run explorer -- replay <file> --env tests/.env` (add `--headed` to watch). A run that didn't pass every step gives the steps that passed and the actions that worked in the one that didn't; its replay says so and doesn't save a login state.
 
 **A model from an API link** (LM Studio or any OpenAI-compatible server, on this computer or another): in the chat's model list choose **+ Add an API link (LM Studio…)** and paste the address in any form (`localhost:1234`, `http://192.168.1.20:1234/v1`, a full `…/v1/chat/completions` link). It is tidied up, checked and saved as a provider; a model profile is made for the model you pick from it, in Settings → Model profiles. In LM Studio, start the server from the Developer tab or with `lms server start`.
 
