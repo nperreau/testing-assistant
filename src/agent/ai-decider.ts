@@ -168,7 +168,7 @@ export class AiDecider implements Decider {
       }
       log({ decision });
       decided();
-      if (decision.action === "help") return { help: decision.question };
+      if (decision.action === "help") return { help: decision.question?.trim() || decision.reason?.trim() || "The AI asked for help without saying what it needs." };
       if (decision.action === "screenshot") throw new Error("a second screenshot wasn't offered"); // unreachable
       return { decision };
     } catch (e) {

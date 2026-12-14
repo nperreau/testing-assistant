@@ -9,11 +9,14 @@ import { join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { startSite, type RunningSite } from "../bench/site/server.ts";
+import { AiDecider } from "../src/agent/ai-decider.ts";
+import { AssistedDecider } from "../src/agent/assisted-decider.ts";
 import { explore, type ExploreEvent } from "../src/agent/explore.ts";
 import { renderSnapshot, takeSnapshot } from "../src/browser/snapshot.ts";
 import { loadConfig } from "../src/config.ts";
 import { HumanDecider, type HumanTurn } from "../src/human/decider.ts";
 import { OverlayChannel } from "../src/human/overlay.ts";
+import { ScriptedModel } from "../src/llm/backends/scripted.ts";
 import { Redactor } from "../src/redact.ts";
 import { loadTest } from "../src/testfile.ts";
 import { TraceSchema, type TraceAction } from "../src/trace/trace.schema.ts";
@@ -516,5 +519,67 @@ describe("capture overlay", () => {
     });
     expect(r.trace.steps[1]!.actions[0]).toMatchObject({ type: "click", target: { locator: { kind: "role", role: "option", name: "Dark" } } });
     expect(r.trace.steps[2]).toMatchObject({ status: "failed", failure: "gave up: covered in the step before" });
+  });
+});
+
+describe("capture overlay, when the AI asks for help", () => {
+  test("the AI gives up, the bar says so, the person clicks and finishes the step (Ctrl+Enter); the AI goes on on the next page", async () => {
+    const decisions = join(tmp, "assisted.decisions.json");
+    writeFileSync(
+      decisions,
+      JSON.stringify({
+        steps: {
+          s1: [{ action: "goto", url: "/login" }, { action: "done" }],
+          s2: [
+            { action: "fill", target: { role: "textbox", name: "Email" }, value: "{{EMAIL}}" },
+            { action: "fill", target: { role: "textbox", name: "Password" }, value: "{{PASSWORD}}" },
+            { action: "fail", reason: "I can't find a sign-in button" },
+          ],
+          s3: [{ action: "assert", kind: "visible", target: { role: "heading", name: "Welcome" } }, { action: "done" }],
+        },
+      }),
+    );
+    const stop = new AbortController();
+    const errors: unknown[] = [];
+    const turns: HumanTurn[] = [];
+    const overlay = new OverlayChannel({
+      onStop: () => stop.abort(),
+      onTurn: (turn, page) => {
+        turns.push(turn);
+        const go = (async () => {
+          if (turns.length > 1) throw new Error(`asked again: ${JSON.stringify(turn)}`);
+          expect((await state(page)).text).toContain("The AI gave up: I can't find a sign-in button");
+          await pick(page, page.getByRole("button", { name: "Sign in" }));
+          await page.keyboard.press("Control+Enter");
+          await answered(page, "sign in");
+        })();
+        go.catch((e: unknown) => {
+          errors.push(e);
+          stop.abort();
+        });
+      },
+    });
+    const outside: boolean[] = [];
+    const r = await explore({
+      test: loadTest(join(CASES, "login.yaml"), { baseURL: site.url, saveStatePath: join(tmp, "state.json") }),
+      decider: new AssistedDecider(new AiDecider(new ScriptedModel(decisions)), new HumanDecider(overlay)),
+      channel,
+      runsDir: join(tmp, "runs"),
+      signal: stop.signal,
+      beforeAction: async (_a, page) => {
+        outside.push(await page.evaluate(() => document.querySelector("explorer-capture") === null));
+      },
+    });
+    if (errors.length) throw errors[0];
+    TraceSchema.parse(r.trace);
+    expect(r.trace.status).toBe("complete");
+    expect(r.trace.replay).toEqual({ passed: true });
+    expect(turns).toHaveLength(1);
+    expect(r.trace.steps[1]!.actions.map((a) => [a.type, a.decidedBy])).toEqual([["fill", undefined], ["fill", undefined], ["click", "human"]]);
+    // The AI acted on the page after the overlay was installed, and after a navigation.
+    expect(r.trace.steps[2]!.actions[0]).toMatchObject({ type: "assert", kind: "visible" });
+    expect(r.trace.steps[2]!.actions[0]!.decidedBy).toBeUndefined();
+    expect(outside.length).toBe(r.stats.actions);
+    expect(outside.every(Boolean)).toBe(true);
   });
 });

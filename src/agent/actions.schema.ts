@@ -48,9 +48,11 @@ export type ActingDecision = Exclude<Decision, { action: "done" } | { action: "f
  * - "help" (runs with a person to ask): the model asks the person to do the next action.
  */
 const look = <R extends z.ZodType<string | undefined>>(reason: R) => z.object({ reason, action: z.literal("screenshot") });
+// Small models sometimes leave the question out, or write it as a "reason": still a request for help.
 const help = z.object({
   action: z.literal("help"),
-  question: z.string().min(1).describe("What you can't work out, for the person who will do the next action."),
+  question: z.string().optional().describe("What you can't work out, for the person who will do the next action."),
+  reason: z.string().optional(),
 });
 
 /** The decision schema with the extra replies offered for this call. */

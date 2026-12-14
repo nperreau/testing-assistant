@@ -500,3 +500,43 @@ describe("a human run", () => {
     expect(text).not.toContain("hunter2");
   });
 });
+
+describe("a run where the AI asks for help", () => {
+  test("askHuman: the AI hands the person a turn when it gives up; the run says so", async () => {
+    await runs.idle();
+    const decisions = join(wsDir, "..", "assisted.decisions.json");
+    writeFileSync(
+      decisions,
+      JSON.stringify({
+        steps: {
+          s1: [{ action: "goto", url: "/login" }, { action: "done" }],
+          s2: [
+            { action: "fill", target: { role: "textbox", name: "Email" }, value: "{{EMAIL}}" },
+            { action: "fail", reason: "where does the password go?" },
+            { action: "click", target: { role: "button", name: "Sign in" } },
+            { action: "done" },
+          ],
+          s3: [{ action: "assert", kind: "visible", target: { role: "heading", name: "Welcome" } }, { action: "done" }],
+        },
+      }),
+    );
+    const started = await api("POST", "tests/login/runs", { providerId: "scripted", model: decisions, askHuman: true });
+    expect(started.status).toBe(201);
+    expect(started.data).toMatchObject({ askHuman: true, model: expect.stringContaining("scripted") });
+    const runId = started.data.runId as string;
+
+    const text = await (await fetch(`${ui.url}api/tests/login/runs/${runId}/events?token=${ui.token}`)).text();
+    const events = text
+      .split("\n\n")
+      .filter((b) => b.startsWith("data: "))
+      .map((b) => JSON.parse(b.slice(6)) as { type: string; [k: string]: unknown });
+    expect(events.find((e) => e.type === "run-started")).toMatchObject({ assisted: true, decider: "ai" });
+    expect(events.filter((e) => e.type === "help-requested")).toMatchObject([{ stepId: "s2", trigger: "gave-up", message: "where does the password go?" }]);
+    expect(events.filter((e) => e.type === "action" && e.by === "human")).toHaveLength(1);
+    expect(events.at(-1)).toMatchObject({ type: "run-closed", meta: { status: "complete", askHuman: true } });
+
+    const trace = (await api("GET", `tests/login/runs/${runId}/trace`)).data;
+    expect(trace.meta).toMatchObject({ assisted: true });
+    expect(trace.steps[1].actions[1]).toMatchObject({ type: "fill", value: "{{PASSWORD}}", decidedBy: "human" });
+  });
+});

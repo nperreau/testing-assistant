@@ -842,10 +842,11 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
   let model = "";
   /** A person picks the actions (from the run's start): no prompts, tokens or model calls to show. */
   let human = false;
-  /** Decisions the AI handed to the person, with why (an assisted run). */
-  const helpAt = new Map<number, Extract<UiEvent, { type: "help-requested" }>["trigger"]>();
-  /** A decision whose log has a prompt worth showing: a model's, not only a person's. */
-  const hasPrompt = (n: number) => !human && helpAt.get(n) !== "stuck";
+  /**
+   * The model was called for this decision, so its log has a prompt to show. Not for a person's own
+   * turns in a run where the AI asked for help (only "decided" comes from a model call).
+   */
+  const hasPrompt = (n: number) => !human && decided.has(n);
   let warnedUnreported = false;
   const callInfo = (n: number | undefined) => {
     const d = n === undefined ? undefined : decided.get(n);
@@ -894,7 +895,6 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
         );
         break;
       case "help-requested": {
-        helpAt.set(e.decision, e.trigger);
         // Waiting for the person: nothing came after it yet.
         const waiting = live && last === e;
         out.push(

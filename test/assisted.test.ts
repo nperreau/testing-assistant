@@ -106,7 +106,8 @@ describe("the reply schema", () => {
     expect(replySchema({ reasoned: false }).safeParse(ask).success).toBe(false);
     expect(replySchema({ reasoned: false, help: true }).safeParse(ask).success).toBe(true);
     expect(replySchema({ reasoned: true, help: true, screenshot: true }).safeParse({ action: "screenshot", reason: "icons" }).success).toBe(true);
-    expect(replySchema({ reasoned: false, help: true }).safeParse({ action: "help" }).success).toBe(false);
+    // Small models may leave the question out: still a request for help.
+    expect(replySchema({ reasoned: false, help: true }).safeParse({ action: "help" }).success).toBe(true);
   });
 
   test("the prompt offers it only then", () => {
