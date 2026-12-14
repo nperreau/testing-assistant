@@ -11,6 +11,7 @@ import {
   type UiEvent,
 } from "../api.ts";
 import { describeAction, locatorCode, narrateAction, timeAgo } from "../describe.ts";
+import { formatDuration } from "../../src/duration.ts";
 import { Modal } from "./Modal.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { CHOICE_KEY, deciderDefault, firstRunnable, HUMAN, profileGroups, savedChoice } from "../models.ts";
@@ -1125,11 +1126,24 @@ function Messages({ events, thinking, activity, reasoning, closed, live, testId,
             closed={closed}
             testId={testId}
             runId={runId}
+            durationMs={s.durationMs}
           >
             {human
-              ? `${s.actions} actions · ${s.rejections} retried · ${(s.durationMs / 1000).toFixed(1)} s`
-              : `${s.actions} actions · ${s.modelCalls} model calls${s.helpRequests ? ` · asked you ${s.helpRequests}×` : ""} · ${s.rejections} retried · ${statsTokens(s)} · ${(s.durationMs / 1000).toFixed(1)} s`}
+              ? `${s.actions} actions · ${s.rejections} retried`
+              : `${s.actions} actions · ${s.modelCalls} model calls${s.helpRequests ? ` · asked you ${s.helpRequests}×` : ""} · ${s.rejections} retried · ${statsTokens(s)}`}
           </Summary>,
+        );
+        break;
+      }
+      case "run-closed": {
+        // A run that ended in an error, or was stopped mid-way, has no summary: its time goes here.
+        if (events.some((x) => x.type === "run-finished") || !e.meta.finishedAt) break;
+        const took = formatDuration(Date.parse(e.meta.finishedAt) - Date.parse(e.meta.startedAt));
+        out.push(
+          <div key={i} className={`note took${e.meta.status === "stopped" ? "" : " bad"}`}>
+            <span aria-hidden="true">⏱</span>
+            <span>{e.meta.status === "stopped" ? `Stopped after ${took}` : `Failed after ${took}`}</span>
+          </div>,
         );
         break;
       }
@@ -1256,6 +1270,7 @@ function Summary({
   closed,
   testId,
   runId,
+  durationMs,
   children,
 }: {
   status: string;
@@ -1268,6 +1283,8 @@ function Summary({
   closed: boolean;
   testId: string;
   runId: string | null;
+  /** From the start of the run to its end, passed or not. */
+  durationMs: number;
   children: React.ReactNode;
 }) {
   const [copied, setCopied] = useState(false);
@@ -1296,8 +1313,9 @@ function Summary({
     <div className={`summary ${status === "complete" ? "ok" : "bad"}`}>
       <div className="summary-head">
         <b>{status === "complete" ? "✓ All steps work" : "✗ Not all steps worked"}</b>
-        <span className="muted small">{children}</span>
+        <span className="took" title="How long the run took, from start to end">⏱ {formatDuration(durationMs)}</span>
       </div>
+      <div className="muted small summary-stats">{children}</div>
       <h4>Actions found</h4>
       <ol className="action-list">
         {[...steps.entries()].map(([id, text]) => (

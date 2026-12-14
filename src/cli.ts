@@ -16,6 +16,7 @@ import { ConfigError, createModel, loadConfig, PROVIDERS, type ModelSelection } 
 import { ProviderError } from "./llm/backends/openai-compatible.ts";
 import { LlmDecisionModel } from "./llm/decide.ts";
 import { PROBE_STRATEGIES, probeStrategy } from "./llm/probe.ts";
+import { formatDuration } from "./duration.ts";
 import { Redactor } from "./redact.ts";
 import { loadEnvFiles, loadTest, OnStepFailure, resolveVariables, TestFileError } from "./testfile.ts";
 import { replay } from "./trace/replay.ts";
@@ -221,20 +222,27 @@ async function cmdExplore(args: string[]) {
     decider = assisted ? new AssistedDecider(ai, new HumanDecider(new OverlayChannel({ onStop: () => stop.abort() }))) : ai;
   }
 
-  const result = await explore({
-    test,
-    decider,
-    signal: stop.signal,
-    // A person picks (or helps) in the browser window: it has to be visible.
-    headed: human || assisted || o.headed,
-    channel: o.channel ?? config.browser.channel,
-    maxSnapshotTokens: config.maxSnapshotTokens,
-    maxActionsPerStep: config.maxActionsPerStep,
-    maxFailuresInARow: config.maxFailuresInARow,
-    navigationTimeout: config.navigationTimeout,
-    testIdAttribute: config.testIdAttribute,
-    onEvent: render,
-  });
+  const started = Date.now();
+  let result: ExploreResult;
+  try {
+    result = await explore({
+      test,
+      decider,
+      signal: stop.signal,
+      // A person picks (or helps) in the browser window: it has to be visible.
+      headed: human || assisted || o.headed,
+      channel: o.channel ?? config.browser.channel,
+      maxSnapshotTokens: config.maxSnapshotTokens,
+      maxActionsPerStep: config.maxActionsPerStep,
+      maxFailuresInARow: config.maxFailuresInARow,
+      navigationTimeout: config.navigationTimeout,
+      testIdAttribute: config.testIdAttribute,
+      onEvent: render,
+    });
+  } catch (e) {
+    console.error(` Failed after ${formatDuration(Date.now() - started)}`);
+    throw e;
+  }
 
   const out = o.out ?? join(test.dir, `${basename(test.path, extname(test.path))}.trace.json`);
   writeFileSync(out, JSON.stringify(TraceSchema.parse(result.trace), null, 2) + "\n");
@@ -244,7 +252,7 @@ async function cmdExplore(args: string[]) {
   console.log(
     ` Wrote ${out}${result.trace.status === "incomplete" ? " (incomplete)" : ""}   ` +
       `(${s.actions} actions, ${s.fragileLocators} fragile locators, ${model}` +
-      `${s.rejections} rejected, ${tokens}${(s.durationMs / 1000).toFixed(1)} s)`,
+      `${s.rejections} rejected, ${tokens}${formatDuration(s.durationMs)})`,
   );
   console.log(` Decision log: ${result.logPath}`);
   return result.trace.status === "complete" ? 0 : 1;

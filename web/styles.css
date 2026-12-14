@@ -375,6 +375,9 @@ code.locator.small { display: block; margin-top: 2px; font-size: 11.5px; backgro
 .summary { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--bad); border-radius: var(--radius); padding: 12px 16px; box-shadow: var(--shadow); margin-top: 6px; }
 .summary.ok { border-left-color: var(--ok); }
 .summary-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.summary-head .took { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.summary-stats { margin-top: 2px; }
+.note.took { font-weight: 600; font-variant-numeric: tabular-nums; }
 .action-list { margin: 0; padding-left: 20px; }
 .action-list > li { margin: 6px 0; }
 .action-list ul { padding-left: 18px; margin: 2px 0; }
