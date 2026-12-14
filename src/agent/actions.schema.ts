@@ -41,14 +41,25 @@ export type Decision = z.infer<typeof DecisionSchema>;
 export type ActingDecision = Exclude<Decision, { action: "done" } | { action: "fail" }>;
 
 /**
- * "Send screenshots: on request": the model may ask to see the page once per decision. Only the AI
- * decider offers this and answers it itself (see ai-decider.ts): it is never an action of the
- * test, so it stays out of `Decision`.
+ * Replies the AI decider may offer on top of the actions, and answers itself (see ai-decider.ts).
+ * Neither is an action of the test, so they stay out of `Decision`.
+ *
+ * - "screenshot" ("Send screenshots: on request"): the model asks to see the page, once per decision.
+ * - "help" (runs with a person to ask): the model asks the person to do the next action.
  */
 const look = <R extends z.ZodType<string | undefined>>(reason: R) => z.object({ reason, action: z.literal("screenshot") });
-export const LookingDecisionSchema = z.discriminatedUnion("action", [...DecisionSchema.options, look(z.string().optional())]);
-export const LookingReasonedDecisionSchema = z.discriminatedUnion("action", [
-  ...ReasonedDecisionSchema.options,
-  look(z.string().min(1).describe("Why the page text isn't enough.")),
-]);
-export type LookingDecision = z.infer<typeof LookingDecisionSchema>;
+const help = z.object({
+  action: z.literal("help"),
+  question: z.string().min(1).describe("What you can't work out, for the person who will do the next action."),
+});
+
+/** The decision schema with the extra replies offered for this call. */
+export function replySchema(o: { reasoned: boolean; screenshot?: boolean; help?: boolean }) {
+  const base = o.reasoned ? ReasonedDecisionSchema : DecisionSchema;
+  if (!o.screenshot && !o.help) return base;
+  const reason = o.reasoned ? z.string().min(1).describe("Why the page text isn't enough.") : z.string().optional();
+  return z.discriminatedUnion("action", [...base.options, ...(o.screenshot ? [look(reason)] : []), ...(o.help ? [help] : [])]);
+}
+
+export type ExtraReply = { action: "screenshot"; reason?: string } | z.infer<typeof help>;
+export type HelpRequest = z.infer<typeof help>;

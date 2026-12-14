@@ -28,7 +28,7 @@ import { toCode } from "../trace/locator.ts";
 import { replay } from "../trace/replay.ts";
 import type { Observed, Step, SuggestedAssertion, Target, Trace, TraceAction } from "../trace/trace.schema.ts";
 import type { ActingDecision } from "./actions.schema.ts";
-import { DecideError, type Decider, type DeciderHooks } from "./decider.ts";
+import { DecideError, type Decider, type DeciderHooks, type HelpTrigger } from "./decider.ts";
 import type { PromptState } from "./prompt.ts";
 
 export const TOOL_VERSION = "0.1.0";
@@ -42,6 +42,8 @@ export type ExploreEvent =
       model: string;
       /** Who picks the actions (absent in runs from before deciders: the AI). */
       decider?: "ai" | "human";
+      /** The AI may hand a turn to the person in the browser when it is stuck. */
+      assisted?: true;
       browser: string;
       logPath: string;
       /** Resumed from an earlier run: its first `steps` steps are replayed, not explored again. */
@@ -95,6 +97,8 @@ export type ExploreEvent =
       fragile: boolean;
       /** The model's own explanation, when it gave one. */
       reason?: string;
+      /** The person decided it, in a run where the AI asked them for help. */
+      by?: "human";
       /** Index of the decision in the decision log (0-based), to look up the prompt. Absent for replayed actions. */
       decision?: number;
       /** Recorded in an earlier run and replayed here (resuming), not decided again. */
@@ -106,7 +110,12 @@ export type ExploreEvent =
       /** The recorded action itself (locator, value, fingerprint, observed effect). */
       trace: TraceAction;
     }
-  | { type: "rejected"; stepId: string; message: string; attempted?: string; reason?: string; decision: number }
+  | { type: "rejected"; stepId: string; message: string; attempted?: string; reason?: string; decision: number; by?: "human" }
+  /**
+   * The AI handed decision `decision` to the person in the browser (assisted runs): it gave up,
+   * kept failing, or asked. `message` is its reason or question, or what kept failing.
+   */
+  | { type: "help-requested"; stepId: string; decision: number; trigger: HelpTrigger; message: string }
   /** A recorded action was taken out of the test (a person removed it while recording). The page keeps its effect. */
   | { type: "action-removed"; stepId: string; actionId: string; summary: string }
   | { type: "step-finished"; stepId: string; status: Step["status"]; failure?: string; screenshot?: string }
@@ -156,16 +165,21 @@ export interface ExploreStats {
   reasoningTokens?: number;
   /** Model calls whose prompt or reply tokens the server didn't report. */
   uncountedCalls: number;
+  /** Assisted runs: decisions the AI handed to the person. */
+  helpRequests?: number;
 }
 
 export interface ExploreOptions {
   test: LoadedTest;
-  /** Who picks each action: an AI (`AiDecider`), or later a human. */
+  /** Who picks each action: an AI (`AiDecider`), a person (`HumanDecider`), or an AI that asks one for help (`AssistedDecider`). */
   decider: Decider;
   channel?: string;
   headed?: boolean;
   maxActionsPerStep?: number;
-  /** Fail the step after this many attempts in a row that didn't work (default 4). */
+  /**
+   * Fail the step after this many attempts in a row that didn't work (default 4). A decider that
+   * asks for help hands the next decision to the person instead.
+   */
   maxFailuresInARow?: number;
   maxSnapshotTokens?: number;
   compactSnapshot?: boolean;
@@ -250,6 +264,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
   const stats: ExploreStats = {
     actions: 0, fragileLocators: 0, decisions: 0, modelCalls: 0, rejections: 0, durationMs: 0,
     promptTokens: 0, completionTokens: 0, uncountedCalls: 0,
+    ...(decider.asksForHelp ? { helpRequests: 0 } : {}),
   };
   const modelCall = (usage: TokenUsage | undefined) => {
     stats.modelCalls++;
@@ -288,6 +303,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       createdAt: new Date().toISOString(),
       model: decider.id,
       decider: decider.kind,
+      ...(decider.asksForHelp ? { assisted: true as const } : {}),
       ...(decider.promptVariant ? { promptVariant: decider.promptVariant } : {}),
       tool: TOOL_VERSION,
       playwright: PLAYWRIGHT_VERSION,
@@ -303,6 +319,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
     name: test.file.name,
     model: decider.id,
     decider: decider.kind,
+    ...(decider.asksForHelp ? { assisted: true as const } : {}),
     browser: description,
     logPath,
     ...(resume ? { resumedFrom: { runId: resume.runId, steps: resume.steps.length } } : {}),
@@ -452,8 +469,10 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
       let finished = false;
       /** Actions made in this step, removed ones included: ids stay unique (screenshots are named after them). */
       let made = 0;
-      /** Turns allowed: a removed action gives its turn back. */
+      /** Turns allowed: a removed action gives its turn back, and so does a turn the AI handed to the person. */
       let limit = maxActions;
+      /** The decider asks for help: why the step would have failed, for its next decision. */
+      let stuck: string | undefined;
 
       for (let turn = 1; turn <= limit + 1 && !finished; turn++) {
         if (opts.signal?.aborted) {
@@ -462,7 +481,8 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           stopped = true;
           break;
         }
-        if (turn > limit) {
+        // Stuck on its last turn: the person still gets the turn they were promised.
+        if (turn > limit && !stuck) {
           step.status = "failed";
           step.failure = `no "done" after ${maxActions} actions${lastError ? `; last error: ${lastError}` : ""}`;
           break;
@@ -514,6 +534,10 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           snapshot: () => takeSnapshot(page, redactor),
           // One per decision at most: named after it, so the decision log can point to it.
           screenshot: () => screenshotForModel(page, redactor, opts.screenshotDir, `decision-${decisionIndex}`),
+          helpRequested: (trigger, message) => {
+            stats.helpRequests = (stats.helpRequests ?? 0) + 1;
+            emit({ type: "help-requested", stepId: step.id, decision: decisionIndex, trigger, message: redactor.redact(message) });
+          },
           removeAction: (index) => {
             const [removed] = step.actions.splice(index, 1);
             if (!removed) return undefined;
@@ -530,13 +554,22 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         let decision;
         /** The snapshot the decision's refs belong to. */
         let decidedOn = snap;
+        /** Who decided: the AI or the person (in an assisted run, either). */
+        let by: "ai" | "human" = decider.kind;
         try {
           const res = await decider.decide(
-            { stepId: step.id, stepText: step.text, turn, decision: decisionIndex, state: input, actions: [...step.actions], snapshot: snap, page, signal: opts.signal },
+            {
+              stepId: step.id, stepText: step.text, turn, decision: decisionIndex, state: input, actions: [...step.actions], snapshot: snap, page, signal: opts.signal,
+              ...(stuck ? { stuck } : {}),
+            },
             hooks,
           );
+          stuck = undefined;
           decision = res.decision;
           if (res.snapshot) decidedOn = res.snapshot;
+          if (res.by) by = res.by;
+          // The person's turns don't use up the AI's.
+          if (decider.asksForHelp && by === "human") limit++;
         } catch (e) {
           if (opts.signal?.aborted) {
             // Stop pressed while the decider was at it (e.g. a model's request was cancelled).
@@ -550,6 +583,8 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           step.failure = e.message;
           break;
         }
+        /** The person decided, in a run where the AI asked them for help: marked as theirs. */
+        const helped = !!decider.asksForHelp && by === "human";
 
         if (decision.action === "done") {
           if (actionError !== undefined) {
@@ -566,7 +601,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             emit({
               type: "warning",
               message:
-                `Step ${n} passed without any action: ${decider.kind === "human" ? "it was marked done" : "the model said it was already done"}` +
+                `Step ${n} passed without any action: ${by === "human" ? "it was marked done" : "the model said it was already done"}` +
                 `${decision.reason ? ` (“${decision.reason}”)` : ""}. ` +
                 `Nothing was recorded for it, so the test won't check it. ` +
                 `If the step wasn't really done, reword it or add an assertion step.`,
@@ -578,7 +613,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
         }
         if (decision.action === "fail") {
           step.status = "failed";
-          step.failure = redactor.redact(`${decider.kind === "human" ? "gave up" : "model gave up"}: ${decision.reason}`);
+          step.failure = redactor.redact(`${by === "human" ? "gave up" : "model gave up"}: ${decision.reason}`);
           break;
         }
 
@@ -643,6 +678,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             if (suggested.length) action.suggestedAssertions = suggested;
           }
 
+          if (helped) action.decidedBy = "human";
           step.actions.push(action);
           made++;
           stats.actions++;
@@ -676,6 +712,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             fragile,
             reason: decision.reason,
             decision: decisionIndex,
+            ...(helped ? { by: "human" as const } : {}),
             screenshot,
             highlight,
             trace: action,
@@ -702,11 +739,19 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             attempted,
             reason: decision.reason,
             decision: decisionIndex,
+            ...(helped ? { by: "human" as const } : {}),
           });
           if (failuresInARow >= maxFailures) {
-            step.status = "failed";
-            step.failure = `${failuresInARow} attempts in a row didn't work; last error: ${lastError}`;
-            break;
+            const why = `${failuresInARow} attempts in a row didn't work; last error: ${lastError}`;
+            if (decider.asksForHelp) {
+              // Instead of failing the step, the next decision goes to the person.
+              stuck = why;
+              failuresInARow = 0;
+            } else {
+              step.status = "failed";
+              step.failure = why;
+              break;
+            }
           }
         }
       }

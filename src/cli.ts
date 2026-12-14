@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { AiDecider, type ScreenshotMode } from "./agent/ai-decider.ts";
+import { AssistedDecider } from "./agent/assisted-decider.ts";
 import type { Decider } from "./agent/decider.ts";
 import { explore, type ExploreEvent, type ExploreResult } from "./agent/explore.ts";
 import { launchBrowser } from "./browser/launch.ts";
@@ -25,8 +26,10 @@ import { DEFAULT_POINTS, loadPoints, recordPoints, REFERENCE, runDecisions, runE
 import { mkdirSync, readdirSync } from "node:fs";
 
 const USAGE = `Usage:
-  explorer explore <test.yaml> <model> [--headed] [--out trace.json]
+  explorer explore <test.yaml> <model> [--headed] [--ask-human] [--out trace.json]
                    [--on-step-failure stop|continue] [--base-url URL] [--channel chrome|msedge|firefox|webkit]
+                   --ask-human: when the model gives up, keeps failing or asks, you do the next
+                   action in the browser window, then it goes on
   explorer explore <test.yaml> --decider human [--out trace.json] [...]
                    record it yourself: pick each action in the browser window (no model)
   explorer replay  <trace.json> [--headed] [--base-url URL] [--channel chrome|msedge|firefox|webkit]
@@ -123,10 +126,17 @@ function installLine(st: { browser: string; title?: string; percent: number; tot
   if (st.status === "running") console.log(` Downloading ${st.title ?? st.browser}: ${st.percent}%${st.total ? ` of ${st.total}` : ""}`);
 }
 
+const HELP_LINE = { asked: "The model asks for your help:", "gave-up": "The model gave up:", stuck: "The model is stuck:" } as const;
+
 function render(e: ExploreEvent) {
   switch (e.type) {
     case "run-started":
-      console.log(`${e.name} — ${e.decider === "human" ? "you pick in the browser window" : `model ${e.model}`} — ${e.browser}`);
+      console.log(
+        `${e.name} — ${e.decider === "human" ? "you pick in the browser window" : `model ${e.model}${e.assisted ? ", asks you when stuck" : ""}`} — ${e.browser}`,
+      );
+      break;
+    case "help-requested":
+      console.log(`     ? ${HELP_LINE[e.trigger]} ${e.message.split("\n")[0]} — your turn in the browser window`);
       break;
     case "warning":
       warn(e.message);
@@ -139,7 +149,7 @@ function render(e: ExploreEvent) {
       break;
     case "action": {
       const arrow = e.observed?.urlChanged ? `   → ${new URL(e.observed.urlChanged).pathname}` : "";
-      console.log(`     ✓ ${e.summary}${e.fragile ? "   (fragile)" : ""}${arrow}`);
+      console.log(`     ✓ ${e.summary}${e.fragile ? "   (fragile)" : ""}${e.by === "human" ? "   (by you)" : ""}${arrow}`);
       break;
     }
     case "action-removed":
@@ -177,6 +187,7 @@ async function cmdExplore(args: string[]) {
       ...MODEL_OPTIONS,
       decider: { type: "string" },
       headed: { type: "boolean", default: false },
+      "ask-human": { type: "boolean", default: false },
       out: { type: "string" },
       "on-step-failure": { type: "string" },
       "base-url": { type: "string" },
@@ -191,6 +202,8 @@ async function cmdExplore(args: string[]) {
   const test = loadTest(testPath, { baseURL: o["base-url"], onStepFailure });
   if (o.decider !== undefined && o.decider !== "ai" && o.decider !== "human") throw new UsageError("--decider must be ai or human");
   const human = o.decider === "human";
+  if (human && o["ask-human"]) throw new UsageError("--ask-human is for model runs; with --decider human you pick every action anyway");
+  const assisted = !human && !!o["ask-human"];
   let decider: Decider;
   // The overlay's Stop: the steps done so far are kept, the rest stay "not-run".
   const stop = new AbortController();
@@ -198,19 +211,20 @@ async function cmdExplore(args: string[]) {
     decider = new HumanDecider(new OverlayChannel({ onStop: () => stop.abort() }));
   } else {
     const model = createModel(modelSelection(o), config, { onWarning: warn });
-    decider = new AiDecider(model, {
+    const ai = new AiDecider(model, {
       promptVariant: config.promptVariant,
       requireReason: model.requireReason ?? config.requireReason,
       screenshots: screenshotsFlag(o.screenshots),
     });
+    decider = assisted ? new AssistedDecider(ai, new HumanDecider(new OverlayChannel({ onStop: () => stop.abort() }))) : ai;
   }
 
   const result = await explore({
     test,
     decider,
     signal: stop.signal,
-    // A person picks in the browser window: it has to be visible.
-    headed: human || o.headed,
+    // A person picks (or helps) in the browser window: it has to be visible.
+    headed: human || assisted || o.headed,
     channel: o.channel ?? config.browser.channel,
     maxSnapshotTokens: config.maxSnapshotTokens,
     maxActionsPerStep: config.maxActionsPerStep,
@@ -223,7 +237,7 @@ async function cmdExplore(args: string[]) {
   const out = o.out ?? join(test.dir, `${basename(test.path, extname(test.path))}.trace.json`);
   writeFileSync(out, JSON.stringify(TraceSchema.parse(result.trace), null, 2) + "\n");
   const s = result.stats;
-  const model = human ? "" : `${s.modelCalls} model calls, `;
+  const model = human ? "" : `${s.modelCalls} model calls, ${s.helpRequests ? `${s.helpRequests} asked you for help, ` : ""}`;
   const tokens = human ? "" : `${tokenSummary(s)}, `;
   console.log(
     ` Wrote ${out}${result.trace.status === "incomplete" ? " (incomplete)" : ""}   ` +

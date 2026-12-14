@@ -6,9 +6,9 @@
  * (ref → verified locator, acting, settling, recording, replay) is the same whoever decided, so an
  * AI pick and a human pick give the same kind of trace.
  *
- *   AiDecider     asks a DecisionModel (an LLM, the scripted model, the benchmark's reference)
- *   HumanDecider  a person picks in the browser, through a CaptureChannel (src/human/)
- *   (later)       an AI that asks a human when it is stuck
+ *   AiDecider        asks a DecisionModel (an LLM, the scripted model, the benchmark's reference)
+ *   HumanDecider     a person picks in the browser, through a CaptureChannel (src/human/)
+ *   AssistedDecider  the AI, handing a turn to the person when it is stuck (assisted-decider.ts)
  */
 import type { Page } from "playwright";
 import type { Snapshot } from "../browser/snapshot.ts";
@@ -36,7 +36,15 @@ export interface Situation {
   page: Page;
   /** Stop: the decider gives up waiting and throws. */
   signal?: AbortSignal;
+  /**
+   * Only for deciders that ask for help: the explorer would have failed the step here (too many
+   * attempts in a row didn't work), and says why. Someone else should decide this time.
+   */
+  stuck?: string;
 }
+
+/** Why the AI handed a turn to the person: it gave up ("fail"), kept failing, or asked. */
+export type HelpTrigger = "gave-up" | "stuck" | "asked";
 
 /** What a decider may do to the run while it decides. Everything it emits or logs is redacted by the explorer. */
 export interface DeciderHooks {
@@ -59,6 +67,8 @@ export interface DeciderHooks {
    * there is no such action.
    */
   removeAction(index: number): { done: string[]; actions: TraceAction[] } | undefined;
+  /** The AI handed this decision to the person (deciders that ask for help): counted, and shown in the chat. */
+  helpRequested(trigger: HelpTrigger, message: string): void;
 }
 
 export interface Decided {
@@ -68,6 +78,8 @@ export interface Decided {
    * shown (the page changed while it was deciding). Absent: the one in the situation.
    */
   snapshot?: Snapshot;
+  /** Who decided, when a decider has both (an AI that asks for help). Absent: the decider's `kind`. */
+  by?: "ai" | "human";
 }
 
 export interface Decider {
@@ -76,6 +88,11 @@ export interface Decider {
   readonly kind: "ai" | "human";
   /** The prompt variant, for deciders that use one (recorded in the trace's meta). */
   readonly promptVariant?: string;
+  /**
+   * The decider can hand a turn to a person: instead of failing a step after too many attempts in
+   * a row, the explorer asks it once more, with `Situation.stuck` saying why.
+   */
+  readonly asksForHelp?: boolean;
   /**
    * The next decision. Throws `DecideError` when no decision could be had (the step fails with
    * its message), and anything else when the run was stopped (`signal`) or something broke.

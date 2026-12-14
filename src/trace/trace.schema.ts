@@ -41,6 +41,8 @@ const id = { id: z.string() };
 const outcome = {
   observed: ObservedSchema.optional(),
   suggestedAssertions: z.array(SuggestedAssertionSchema).optional(),
+  /** In a run where the AI asked for help: the person picked this action, not the AI. */
+  decidedBy: z.literal("human").optional(),
 };
 
 export const TraceActionSchema = z.discriminatedUnion("type", [
@@ -98,6 +100,8 @@ export const TraceSchema = z.object({
     model: z.string(),
     /** Absent in traces from before deciders: those were all "ai". */
     decider: z.enum(["ai", "human"]).optional(),
+    /** The AI could hand a turn to a person when it was stuck (their actions have `decidedBy: "human"`). */
+    assisted: z.literal(true).optional(),
     /** Only for deciders that use a prompt. */
     promptVariant: z.string().optional(),
     tool: z.string(),

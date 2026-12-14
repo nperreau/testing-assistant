@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { AiDecider } from "../agent/ai-decider.ts";
+import { AssistedDecider } from "../agent/assisted-decider.ts";
 import type { Decider } from "../agent/decider.ts";
 import { explore, type ExploreEvent } from "../agent/explore.ts";
 import { resumableSteps, type ResumableStep } from "../agent/resume.ts";
@@ -20,8 +21,11 @@ import { loadTest, TestFileError } from "../testfile.ts";
 import { modelFor, type ModelChoice, type SettingsStore } from "./settings.ts";
 import { ValidationError, type RunMeta, type Workspace } from "./workspace.ts";
 
-/** Who decides a run's actions: a model (by profile), or the person, in the browser. */
-export type RunChoice = ModelChoice | { decider: "human" };
+/**
+ * Who decides a run's actions: a model (by profile), or the person, in the browser. `askHuman`:
+ * the model hands a turn to the person in the browser when it is stuck.
+ */
+export type RunChoice = (ModelChoice & { askHuman?: boolean }) | { decider: "human" };
 
 /** Events as the UI sees them: the explorer's, plus the server's own. */
 export type UiEvent = (ExploreEvent | { type: "run-error"; message: string } | { type: "run-closed"; meta: RunMeta }) & { ts: string };
@@ -55,8 +59,8 @@ export class RunManager {
     private readonly opts: {
       config: { promptVariant: string; maxSnapshotTokens: number };
       /**
-       * How human runs get the person's picks. Default: the overlay, in a visible browser. Tests
-       * pass a scripted person and a hidden browser.
+       * How human runs (and assisted ones, when the AI asks for help) get the person's picks.
+       * Default: the overlay, in a visible browser. Tests pass a scripted person and a hidden browser.
        */
       human?: { channel(): CaptureChannel; headed: boolean };
     },
@@ -120,12 +124,18 @@ export class RunManager {
       const built = modelFor(choice, s, (m) => warnings.push(m));
       resolved = built.resolved;
       if ("profileId" in choice) this.settings.setLastProfile(choice.profileId);
-      decider = new AiDecider(built.model, {
+      const ai = new AiDecider(built.model, {
         promptVariant: this.opts.config.promptVariant,
         requireReason: built.model.requireReason ?? s.requireReason,
         streamReplies: true,
         screenshots: resolved?.screenshots,
       });
+      decider = ai;
+      if (choice.askHuman) {
+        // The person helps in the browser window: it has to be visible from the start.
+        decider = new AssistedDecider(ai, new HumanDecider(this.opts.human?.channel() ?? new OverlayChannel({ onStop: () => this.stop(runId) })));
+        headed = this.opts.human?.headed ?? true;
+      }
     }
     const reasoning = resolved?.reasoning;
 
@@ -135,6 +145,7 @@ export class RunManager {
       testName: test.file.name,
       model: decider.id,
       ...(decider.kind === "human" ? { decider: "human" as const } : {}),
+      ...(decider.asksForHelp ? { askHuman: true as const } : {}),
       startedAt: new Date().toISOString(),
       status: "running",
       stepsTotal: test.steps.length,

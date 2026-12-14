@@ -109,6 +109,8 @@ export interface RunMeta {
   stepByStep?: true;
   /** A person picked the actions in the browser (absent: the AI did). */
   decider?: "human";
+  /** The AI could ask the person for help in the browser when it was stuck. */
+  askHuman?: true;
   /** Resumed an earlier run: its first `steps` steps were replayed as recorded. */
   resumedFrom?: { runId: string; steps: number };
 }

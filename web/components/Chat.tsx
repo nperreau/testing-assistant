@@ -77,6 +77,11 @@ interface Props {
 
 /** Remembers whether the person last picked themselves (the profile choice is kept apart). */
 const DECIDER_KEY = "testing-assistant.decider";
+/** Remembers "Ask me when stuck". */
+const ASK_HUMAN_KEY = "testing-assistant.askHuman";
+
+/** Why the AI handed a turn over, as the chat says it. */
+const HELP_TITLE = { asked: "The AI asks for your help", "gave-up": "The AI gave up", stuck: "The AI is stuck" } as const;
 
 /**
  * The decider default last put in the picker. The picker starts on the default once per page load
@@ -128,6 +133,12 @@ export function Chat(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings]);
   const [headed, setHeaded] = useState(settings.headed);
+  // A model run hands the person a turn in the browser when the AI is stuck.
+  const [askHuman, setAskHumanState] = useState(() => localStorage.getItem(ASK_HUMAN_KEY) === "1");
+  const setAskHuman = (on: boolean) => {
+    setAskHumanState(on);
+    localStorage.setItem(ASK_HUMAN_KEY, on ? "1" : "0");
+  };
   const [starting, setStarting] = useState(false);
   /** The event whose screenshot is open. */
   const [imageAt, setImageAt] = useState<number | null>(null);
@@ -232,9 +243,9 @@ export function Chat(props: Props) {
     if (!human && !choice) return;
     setStarting(true);
     const resumeFrom = resume && resume.fromStep > 1 ? resume.runId : undefined;
-    // A human run always shows the browser: that's where the person picks.
-    const meta = await props.onRun(human ? { decider: "human" } : { profileId: choice }, {
-      headed: human || headed,
+    // A human run always shows the browser: that's where the person picks (or helps the AI).
+    const meta = await props.onRun(human ? { decider: "human" } : { profileId: choice, ...(askHuman ? { askHuman: true } : {}) }, {
+      headed: human || askHuman || headed,
       stepByStep,
       ...(resumeFrom ? { resumeFrom, fromStep: resume!.fromStep } : {}),
     });
@@ -243,6 +254,9 @@ export function Chat(props: Props) {
     // the server with --dev): say so instead of running straight through.
     if (meta && stepByStep && !meta.stepByStep) {
       props.onError(new Error("This server doesn't know step by step yet and runs straight through: restart the UI server (npm run ui)."));
+    }
+    if (meta && !human && askHuman && !meta.askHuman) {
+      props.onError(new Error("This server doesn't know \u201cAsk me when stuck\u201d yet, so the AI won't ask: restart the UI server (npm run ui)."));
     }
     if (meta && resumeFrom && !meta.resumedFrom) {
       props.onError(new Error("This server doesn't know how to resume yet and runs the whole test: restart the UI server (npm run ui)."));
@@ -286,7 +300,7 @@ export function Chat(props: Props) {
           <h2>Assistant</h2>
           <span className="muted small" title={meta?.profile ? profileSummary(meta.profile) : undefined}>
             {meta
-              ? `${meta.model} · ${timeAgo(meta.startedAt)}${meta.reasoning ? ` · reasoning ${meta.reasoning}` : ""}${meta.stepByStep ? " · step by step" : ""}${meta.resumedFrom ? ` · resumed at step ${meta.resumedFrom.steps + 1}` : ""}`
+              ? `${meta.model} · ${timeAgo(meta.startedAt)}${meta.reasoning ? ` · reasoning ${meta.reasoning}` : ""}${meta.stepByStep ? " · step by step" : ""}${meta.askHuman ? " · asks you when stuck" : ""}${meta.resumedFrom ? ` · resumed at step ${meta.resumedFrom.steps + 1}` : ""}`
               : "Explores the site and reports each action it finds"}
             {meta && tokens && (
               <span className={`token-total${tokens.known ? "" : " unknown"}`} title={tokens.detail}>
@@ -363,10 +377,27 @@ export function Chat(props: Props) {
           <button className="icon" title="Look for models again" onClick={props.onRefreshModels}>
             ⟳
           </button>
-          <label className="check" title={human ? "Recording yourself always shows the browser: you pick in it" : "Open a visible browser window while exploring"}>
-            <input type="checkbox" checked={human || headed} disabled={human} onChange={(e) => setHeaded(e.target.checked)} aria-label="Show browser" /> Show
+          <label
+            className="check"
+            title={
+              human
+                ? "Recording yourself always shows the browser: you pick in it"
+                : askHuman
+                  ? "The AI asks you in the browser window when it is stuck, so it is always shown"
+                  : "Open a visible browser window while exploring"
+            }
+          >
+            <input type="checkbox" checked={human || askHuman || headed} disabled={human || askHuman} onChange={(e) => setHeaded(e.target.checked)} aria-label="Show browser" /> Show
             browser
           </label>
+          {!human && (
+            <label
+              className="check"
+              title="When the AI gives up, fails several times in a row or asks for help, you do the next action in the browser window, then the AI goes on"
+            >
+              <input type="checkbox" checked={askHuman} onChange={(e) => setAskHuman(e.target.checked)} aria-label="Ask me when stuck" /> Ask me when stuck
+            </label>
+          )}
           <div className="spacer" />
           {runningHere ? (
             <div className="run-controls">
@@ -811,6 +842,10 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
   let model = "";
   /** A person picks the actions (from the run's start): no prompts, tokens or model calls to show. */
   let human = false;
+  /** Decisions the AI handed to the person, with why (an assisted run). */
+  const helpAt = new Map<number, Extract<UiEvent, { type: "help-requested" }>["trigger"]>();
+  /** A decision whose log has a prompt worth showing: a model's, not only a person's. */
+  const hasPrompt = (n: number) => !human && helpAt.get(n) !== "stuck";
   let warnedUnreported = false;
   const callInfo = (n: number | undefined) => {
     const d = n === undefined ? undefined : decided.get(n);
@@ -853,10 +888,28 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
             <div key={i} className="bubble assistant">
               Exploring <b>{e.name}</b> with <code>{e.model}</code> in {e.browser}
               {reasoning ? <>, reasoning {reasoning}</> : null}.
+              {e.assisted ? <> If it gets stuck, it asks you to do the next action in the browser window.</> : null}
             </div>
           ),
         );
         break;
+      case "help-requested": {
+        helpAt.set(e.decision, e.trigger);
+        // Waiting for the person: nothing came after it yet.
+        const waiting = live && last === e;
+        out.push(
+          <div key={i} className={`note help-asked${waiting ? " waiting" : ""}`}>
+            <span aria-hidden="true">🙋</span>
+            <div>
+              <b>{HELP_TITLE[e.trigger]}:</b> {e.message.split("\n")[0]}
+              <div className="muted small">
+                {waiting ? "Your turn: do the next action in the browser window, then the AI goes on." : "Handed to you in the browser window."}
+              </div>
+            </div>
+          </div>,
+        );
+        break;
+      }
       case "decided":
         decided.set(e.decision, e);
         if (!e.usage && !warnedUnreported) {
@@ -920,6 +973,11 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
               <div className="action-text">
                 <span className={`verb ${a.type}`}>{a.type}</span> {describeAction(a)}
                 {gone && <span className="chip" title="Removed from the test while recording">removed</span>}
+                {e.by === "human" && (
+                  <span className="chip" title="The AI asked for help: you picked this action in the browser">
+                    by you
+                  </span>
+                )}
                 {e.replayed && (
                   <span className="chip" title="Recorded in the earlier run and replayed as it was, not decided again">
                     replayed
@@ -945,7 +1003,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
                 {e.observed?.appeared?.slice(0, 2).map((x) => (
                   <span key={x} className="chip">+ {x}</span>
                 ))}
-                {!human && e.decision !== undefined && (
+                {e.decision !== undefined && hasPrompt(e.decision) && (
                   <button className="link small" onClick={() => onPrompt(e.decision!)}>
                     what the model saw
                   </button>
@@ -984,7 +1042,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
               ) : null}
               {e.message.split("\n")[0]}
               {e.reason && <span className="reason"> — “{e.reason}”</span>}{" "}
-              {!human && (
+              {hasPrompt(e.decision) && (
                 <button className="link small" onClick={() => onPrompt(e.decision)}>
                   prompt
                 </button>
@@ -1070,7 +1128,7 @@ function Messages({ events, thinking, activity, reasoning, allPassed, live, test
           >
             {human
               ? `${s.actions} actions · ${s.rejections} retried · ${(s.durationMs / 1000).toFixed(1)} s`
-              : `${s.actions} actions · ${s.modelCalls} model calls · ${s.rejections} retried · ${statsTokens(s)} · ${(s.durationMs / 1000).toFixed(1)} s`}
+              : `${s.actions} actions · ${s.modelCalls} model calls${s.helpRequests ? ` · asked you ${s.helpRequests}×` : ""} · ${s.rejections} retried · ${statsTokens(s)} · ${(s.durationMs / 1000).toFixed(1)} s`}
           </Summary>,
         );
         break;

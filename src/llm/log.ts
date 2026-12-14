@@ -20,6 +20,10 @@ export interface DecisionLogEntry {
   error?: string;
   latencyMs: number;
   usage?: unknown;
+  /** The AI handed this decision to the person: `decision` is theirs. */
+  decidedBy?: "human";
+  /** Why the person was asked (trigger, the AI's question or reason, or what kept failing) and the AI's own reply, if it made one. */
+  help?: { trigger: string; message: string; aiReply?: unknown };
 }
 
 export class DecisionLog {

@@ -68,6 +68,9 @@
     .bar .error { color: #ff8a80; margin-top: 4px; }
     .bar .note { color: #ffcc66; margin-top: 4px; }
     .bar .hint { color: #8b949e; font-size: 12px; margin-top: 4px; }
+    .bar .help { background: #3a2f12; color: #ffd479; border-radius: 5px; padding: 4px 8px; margin-bottom: 6px; }
+    .bar .help b { color: #ffe7a8; }
+    .bar .help .why { color: #f0f3f6; }
     .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
     button { background: #30363d; color: #f0f3f6; border: 1px solid #484f58; border-radius: 5px; padding: 3px 9px; cursor: pointer; }
     button:hover { background: #3b434b; }
@@ -184,6 +187,9 @@
   /** Appends the children that are there (no "null" text for the ones left out). */
   const fill = (el, ...kids) => el.append(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
 
+  /** Why the AI handed the turn over (`turn.help.trigger`). */
+  const HELP_TITLE = { asked: "The AI asks for your help:", "gave-up": "The AI gave up:", stuck: "The AI is stuck:" };
+
   const drawBar = () => {
     // Keep what was typed in the prompt across redraws.
     const typed = root.querySelector('[data-act="prompt-input"]');
@@ -191,7 +197,9 @@
     bar.className = `bar${barAtBottom ? " bottom" : ""}`;
     bar.replaceChildren();
     if (!turn) return;
-    fill(bar, 
+    fill(bar,
+      turn.help ? h("div", { class: "help" }, h("b", {}, HELP_TITLE[turn.help.trigger] || "The AI needs your help"), " ", h("span", { class: "why" }, turn.help.message),
+        h("div", { class: "hint" }, "Do the next action of this step: the AI goes on after it. Or mark the step done, or say it can't be done.")) : null,
       h("div", { class: "step" }, h("b", {}, `Step ${turn.stepNumber} of ${turn.stepCount}`), " ", turn.stepText),
       turn.done.length
         ? h(

@@ -41,6 +41,8 @@ export interface PromptInput {
    * it); "on-request" = the model may ask for one. Absent: no screenshots.
    */
   screenshot?: "attached" | "on-request";
+  /** A person watches the run: the model may ask them to do the next action ({"action":"help"}). */
+  help?: boolean;
 }
 
 export const TRANSLATE_NOTE =
@@ -58,12 +60,16 @@ export const SCREENSHOT_ON_REQUEST_NOTE =
 /** Repeated right after the question: small models weigh the end of the prompt most. */
 export const SCREENSHOT_ASK_HINT = 'If you need to see the page to decide, reply {"action":"screenshot"} instead.';
 
+export const HELP_NOTE =
+  'A person is watching this run. If you can\'t work out how to do the current step (the element it needs isn\'t on the page, or you can\'t tell which one it is), ' +
+  'reply {"action":"help","question":"..."} instead of guessing: they will do the next action, then you go on.';
+
 /** The follow-up to {"action":"screenshot"}, with the picture (or without it, when none could be taken). */
 export const SCREENSHOT_REPLY = "Here is the screenshot of the visible part of the page. Act only on refs from the page text. Reply with the next action (one JSON object).";
 export const SCREENSHOT_UNAVAILABLE = "No screenshot can be taken of this page. Reply with the next action from the page text (one JSON object).";
 
 /** Everything about the situation, without the prompt variant's system text and settings. */
-export type PromptState = Omit<PromptInput, "system" | "requireReason" | "screenshot">;
+export type PromptState = Omit<PromptInput, "system" | "requireReason" | "screenshot" | "help">;
 
 /** What a goto with a path does, shown with the real address: models guess less with an example. */
 export function siteLine(site: string): string {
@@ -99,6 +105,7 @@ export function buildMessages(p: PromptInput): ChatMessage[] {
     p.snapshot,
     "",
     ...(p.screenshot === "attached" ? [SCREENSHOT_ATTACHED_NOTE, ""] : p.screenshot === "on-request" ? [SCREENSHOT_ON_REQUEST_NOTE, ""] : []),
+    ...(p.help ? [HELP_NOTE, ""] : []),
     ...plan,
     `Variables: ${p.variables.length ? p.variables.map((v) => `{{${v}}}`).join(", ") : "none"}`,
     `Last error: ${p.lastError ?? "none"}`,
@@ -113,7 +120,8 @@ export function buildMessages(p: PromptInput): ChatMessage[] {
       ? `Does "Already done" complete the current step ("${p.stepText}")? If yes, reply {"action":"done"}. ` +
         "If not, reply with the one next action for this step only."
       : p.failed?.length
-        ? `Reply with a different action for the current step, or {"action":"fail","reason":"..."} if it can't be done on this page.`
+        ? `Reply with a different action for the current step, ${p.help ? `{"action":"help","question":"..."} to ask the person, ` : ""}` +
+          `or {"action":"fail","reason":"..."} if it can't be done on this page.`
         : "Reply with the first action for the current step (one JSON object).",
     // Only in the first message of a decision: once the model has asked, it gets the picture and
     // a follow-up message without this offer.

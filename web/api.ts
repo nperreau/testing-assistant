@@ -35,8 +35,11 @@ export type SquashImported = {
   settings: PublicSettings;
 };
 
-/** Who decides the run's actions: a model profile, or the person, in the browser. */
-export type RunChoice = { profileId: string } | { decider: "human" };
+/**
+ * Who decides the run's actions: a model profile, or the person, in the browser. `askHuman`: the
+ * model hands the person a turn in the browser when it is stuck.
+ */
+export type RunChoice = { profileId: string; askHuman?: boolean } | { decider: "human" };
 
 export interface RunOptions {
   headed: boolean;

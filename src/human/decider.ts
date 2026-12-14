@@ -9,7 +9,7 @@
 import type { Page } from "playwright";
 import { z } from "zod";
 import { DecisionSchema, type Decision } from "../agent/actions.schema.ts";
-import { DecideError, type Decided, type Decider, type DeciderHooks, type Situation } from "../agent/decider.ts";
+import { DecideError, type Decided, type Decider, type DeciderHooks, type HelpTrigger, type Situation } from "../agent/decider.ts";
 import type { Snapshot } from "../browser/snapshot.ts";
 import type { TraceAction } from "../trace/trace.schema.ts";
 import { choicesFor, type ElementChoices } from "./choices.ts";
@@ -35,6 +35,15 @@ export interface HumanTurn {
   lastError?: string;
   /** Variables the person can use in values, e.g. `{{PASSWORD}}`. */
   variables: string[];
+  /** The AI is exploring and handed this turn to the person: why. They do the next action, then the AI goes on. */
+  help?: HelpAsked;
+}
+
+/** Why the AI asks the person for help, as the person is shown it. */
+export interface HelpAsked {
+  trigger: HelpTrigger;
+  /** The AI's question or reason for giving up, or what kept failing. */
+  message: string;
 }
 
 /** What the capture UI may ask while the person decides. */
@@ -58,6 +67,11 @@ export interface CaptureChannel {
    * page as marked). Should reject when `signal` aborts; the decider stops waiting then anyway.
    */
   ask(turn: HumanTurn, tools: CaptureTools, signal?: AbortSignal): Promise<Decision>;
+  /**
+   * The person asked for `stepId` to be done after their last action (the next `ask` answers "done"
+   * by itself, if that action worked). An AI that asked for help leaves the next turn to them then.
+   */
+  finishing?(stepId: string): boolean;
 }
 
 export interface HumanDeciderOptions {
@@ -78,7 +92,13 @@ export class HumanDecider implements Decider {
     this.id = opts.id ?? "Human";
   }
 
-  async decide(s: Situation, hooks: DeciderHooks): Promise<Decided> {
+  /** See `CaptureChannel.finishing`. */
+  finishing(stepId: string): boolean {
+    return this.channel.finishing?.(stepId) ?? false;
+  }
+
+  /** `help`: the AI handed this turn to the person (see AssistedDecider). */
+  async decide(s: Situation, hooks: DeciderHooks, help?: HelpAsked): Promise<Decided> {
     const started = Date.now();
     let snap: Snapshot = s.snapshot;
     let refreshed = false;
@@ -122,6 +142,7 @@ export class HumanDecider implements Decider {
         failed: st.failed ?? [],
         ...(problem ? { lastError: problem } : {}),
         variables: st.variables,
+        ...(help ? { help } : {}),
       };
       const answer = await abortable(this.channel.ask(turn, tools, s.signal), s.signal);
 
@@ -136,7 +157,7 @@ export class HumanDecider implements Decider {
         continue;
       }
       hooks.log({ model: this.id, messages: [], attempts: [], decision, latencyMs: Date.now() - started });
-      return refreshed ? { decision, snapshot: snap } : { decision };
+      return { decision, by: "human", ...(refreshed ? { snapshot: snap } : {}) };
     }
   }
 }

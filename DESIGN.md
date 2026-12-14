@@ -350,7 +350,21 @@ if every step passed:
 - **`HumanDecider`** (`src/human/`) asks a person through a `CaptureChannel`. Before each turn it tags every snapshot ref on its element (a JS property holding ref, snapshot generation and role), so whatever the person points at maps back to a ref: the enclosing control (a span in a button → the button), a label → its control, otherwise the nearest tagged ancestor. Answers are checked like a model's (schema, ref exists); a rejected one comes back as "last error" on the next turn.
 - **`OverlayChannel`** draws the capture UI in the page itself, in a closed shadow root that is only there during the person's turn (actions, locator checks and screenshots never see it). Hover highlights an element, a click picks it and opens a popup with actions for its role, the likely one first: a field → type text, a link → click / go to its address, a check box → check or uncheck, a select → choose an option, text → check the text. The bar shows the step and the actions recorded in it so far (each with a ✕ that takes it out of the test: the page keeps what it did, the step gets its turn back, and later actions still get ids of their own, as screenshots are named after them), and has buttons for "step done", "go to a URL", "press a key", "check the URL", "can't do this step", and Stop: once confirmed in the bar, it ends the run as the app's Stop does (the channel's `onStop` aborts the run's signal; the steps done so far are kept, the current one fails as "stopped by the user", the rest stay not-run). Ctrl+Enter with nothing picked finishes the step; on OK (or Ctrl+click) it records the action, then finishes the step: the step's next turn answers "done" by itself, unless the action failed, in which case the person sees why and decides again. Page clicks and keys are held back while it's the person's turn. The page must not notice the overlay either: dropdown lists (Kendo and most widget kits) close when focus leaves them or on a click elsewhere, which would close one as soon as the person picks its option. So the overlay's own events are stopped at the window before any page listener hears them, and its popup keeps the page's focus: OK only looks focused and gets the keys (Enter, Esc, ↑/↓, Tab, Space); only a text box takes the real focus, when there is something to type. Chrome's "emulate a focused page" (on in Playwright) doesn't cover this: it hides focus going to another window, not within the page.
 
-A run picks its decider: in the UI, "Me, in the browser" in the model list (the browser is always shown); in the CLI, `--decider human`. The trace says `meta.decider: "human"`. Later, the same seam lets an AI run hand one turn to a person when it is lost.
+A run picks its decider: in the UI, "Me, in the browser" in the model list (the browser is always shown); in the CLI, `--decider human`. The trace says `meta.decider: "human"`.
+
+### The AI asks a person for help
+
+**`AssistedDecider`** (`src/agent/assisted-decider.ts`) is the AI with a person to ask: it wraps an `AiDecider` and a `HumanDecider` (the same overlay as recording), and hands one decision to the person when the AI is lost:
+
+- **gave up**: the model replied `fail`. The person does the step's next action, or confirms the failure with "Can't do this step…".
+- **stuck**: too many attempts in a row didn't work (`maxFailuresInARow`). The explorer doesn't fail the step: it asks the decider (`asksForHelp`) for one more decision with `Situation.stuck` saying why, and resets the count.
+- **asked**: the model replied `{"action":"help","question":"..."}`. Like `screenshot`, a reply only the decider offers and answers (`replySchema({help: true})`, and a line in the prompt, `HELP_NOTE`); never part of `Decision`. Offered at most 3 times a step, since small models may lean on it; after that the model can still give up or get stuck.
+
+The overlay bar says why ("The AI gave up: …", the model's question, or what kept failing). The person does one action and the AI goes on from the page as it is, seeing that action in "Already done". They keep the turn while their action didn't work (they see the error) and when they asked for the step to be done after it (Ctrl+Enter). Their turns don't use up the AI's `maxActionsPerStep`. Model errors and the per-step action limit still fail the step as before.
+
+What is recorded, so a run shows how much the model needed help: a `help-requested` event (step, decision, trigger, message) and `stats.helpRequests`; `decidedBy: "human"` on the person's actions in the trace (and `by: "human"` on their `action` / `rejected` events); `meta.assisted: true`. The decision log keeps one line per decision: a handed one is the AI's call (when it made one) with the person's decision, `decidedBy: "human"` and `help: {trigger, message, aiReply}`.
+
+The person helps in the browser window, so it must be shown from the start (Playwright can't show a hidden browser later): "Ask me when stuck" next to "Show browser" in the UI, `--ask-human` in the CLI; both force a visible browser. Off for the benchmark and unattended runs, which fail as before.
 
 ### Harness rules (checked before acting)
 
@@ -582,6 +596,7 @@ Outputs: `tests/<name>.trace.json` (the result) and `runs/<id>/decisions.jsonl` 
 ```
 explore <test.yaml> --model qwen-7b [--headed] [--out trace.json] [--on-step-failure stop|continue]
 explore <test.yaml> --decider human               # you pick each action in the browser window
+explore <test.yaml> <model> --ask-human           # the model hands you a turn in the browser when it's stuck
 replay  <trace.json> [--headed]
 probe   --model qwen-7b                          # which JSON strategy works on this endpoint
 bench   [--mode e2e|decisions] --models qwen-7b,reference | --provider ollama --model qwen2.5:7b,mistral
@@ -615,6 +630,7 @@ bench record                                     # re-record decision points wit
 | Ollama                | Native `/api/chat` with `num_ctx`, not its OpenAI-compatible endpoint (truncates to 2048 tokens) | §4 |
 | Benchmark scoring     | By targeted element (`data-bench-id`), exact action match per step; reference model must score 100% | §11 |
 | Human capture         | A decider behind the same seam as the model; picks in the live browser through an in-page overlay, chosen per run | §7 |
+| AI asks for help      | `AssistedDecider`: one decision goes to the person in the browser when the model gives up, fails `maxFailuresInARow` times in a row, or replies `help`; one action, then the AI goes on; opt-in per run (forces a visible browser) | §7 |
 
 ## 15. Open questions
 

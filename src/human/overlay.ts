@@ -59,6 +59,10 @@ export class OverlayChannel implements CaptureChannel {
 
   constructor(private readonly opts: OverlayChannelOptions = {}) {}
 
+  finishing(stepId: string): boolean {
+    return this.finishAfter?.stepId === stepId;
+  }
+
   async ask(turn: HumanTurn, tools: CaptureTools, signal?: AbortSignal): Promise<Decision> {
     const { page } = tools;
     const finish = this.finishAfter;

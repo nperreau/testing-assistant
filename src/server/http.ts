@@ -268,13 +268,15 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
             model?: string;
             headed?: boolean;
             stepByStep?: boolean;
+            /** A model run: it asks the person for help in the browser when it is stuck. */
+            askHuman?: boolean;
             /** A run of this test that didn't complete: replay its passed steps, explore the rest. */
             resumeFrom?: string;
             /** With `resumeFrom`: the step to start exploring at (1-based); the ones before it are replayed. */
             fromStep?: number;
           };
           // `decider: "human"`: the person picks in the browser; otherwise a model profile does.
-          const choice: RunChoice = body.decider === "human" ? { decider: "human" } : choiceOf(body);
+          const choice: RunChoice = body.decider === "human" ? { decider: "human" } : { ...choiceOf(body), ...(body.askHuman === true ? { askHuman: true } : {}) };
           const resumeFrom = typeof body.resumeFrom === "string" && body.resumeFrom ? body.resumeFrom : undefined;
           const fromStep = typeof body.fromStep === "number" ? body.fromStep : undefined;
           return json(res, 201, runs.start(b, choice, !!body.headed, !!body.stepByStep, resumeFrom, fromStep));

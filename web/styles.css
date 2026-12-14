@@ -355,6 +355,12 @@ code.locator.small { display: block; margin-top: 2px; font-size: 11.5px; backgro
 .note.bad { color: var(--bad); }
 .note.warn { color: var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 6px 10px; }
 .note.retry { color: var(--warn); }
+/* the AI handed a turn to the person (assisted runs) */
+.note.help-asked { color: var(--text); }
+.note.help-asked.waiting {
+  background: var(--warn-soft); border: 1px solid var(--warn);
+  border-radius: 8px; padding: 8px 12px;
+}
 .note.retry code { background: var(--warn-soft); color: var(--warn); }
 .error-pre { white-space: pre-wrap; margin: 6px 0 0; font-size: 12px; }
 .typing { display: inline-flex; gap: 4px; width: fit-content; padding: 12px 14px; }
