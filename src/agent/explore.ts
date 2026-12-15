@@ -635,6 +635,20 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           if (last && last.key === key && !last.effect && action.type === "click") {
             throw new HarnessError("you just did exactly this and nothing changed on the page; try something else");
           }
+          // Models often click a native dropdown before (or instead of) choosing in it: the click
+          // chooses nothing, and would stay in the trace as a useless action. Say how instead.
+          if (by === "ai" && action.type === "click" && action.target) {
+            const options = await nativeDropdownOptions(live(ctx, action.target));
+            if (options) {
+              const ref = "ref" in decision ? decision.ref : undefined;
+              const listed = options.slice(0, 15).map((o) => JSON.stringify(o)).join(", ") + (options.length > 15 ? ", …" : "");
+              throw new HarnessError(
+                redactor.redact(
+                  `that is a native dropdown: clicking it chooses nothing. Use {"action":"select","ref":"${ref}","option":"…"} with one of its options: ${listed}`,
+                ),
+              );
+            }
+          }
 
           await opts.beforeAction?.(action, page);
           // Where the element is now, with a shot to go with it, in case it's gone after the action.
@@ -813,6 +827,13 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
 }
 
 /** Viewport screenshot for the UI; never fails the run. */
+/** The option labels of a native single-choice <select>; null for any other element (or if it's gone). */
+async function nativeDropdownOptions(loc: Locator): Promise<string[] | null> {
+  return loc
+    .evaluate((el) => (el instanceof HTMLSelectElement && !el.multiple && el.size <= 1 ? [...el.options].map((o) => o.label.trim()) : null), undefined, { timeout: 2000 })
+    .catch(() => null);
+}
+
 async function shoot(page: Page, dir: string | undefined, name: string): Promise<string | undefined> {
   if (!dir) return undefined;
   const file = `${name}.jpg`;

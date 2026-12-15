@@ -316,6 +316,33 @@ steps:
     expect(r.trace.status).toBe("complete");
   });
 
+  test("a click on a native dropdown is refused with its options; select is what gets recorded", async () => {
+    const { y, d } = writeCase(
+      "native-select",
+      `name: Native select
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /preferences
+  - Set the language to German
+`,
+      {
+        steps: {
+          s1: [{ action: "goto", url: "/preferences" }, { action: "done" }],
+          s2: [
+            { action: "click", target: { role: "combobox", name: "Language" } },
+            { action: "select", target: { role: "combobox", name: "Language" }, option: "German" },
+            { action: "done" },
+          ],
+        },
+      },
+    );
+    const r = await run(y, d);
+    const rejected = r.events.filter((e) => e.type === "rejected").map((e) => (e as { message: string }).message);
+    expect(rejected[0]).toMatch(/native dropdown: clicking it chooses nothing\. Use \{"action":"select","ref":"e\d+","option":"…"\} with one of its options: "English", "German", "French"/);
+    expect(r.trace.steps[1]!.actions.map((a) => a.type)).toEqual(["select"]);
+    expect(r.trace.status).toBe("complete");
+  });
+
   test("failed attempts are listed for the model, repeats are refused, and the step fails after 4 in a row", async () => {
     const { y, d } = writeCase(
       "repeats",
