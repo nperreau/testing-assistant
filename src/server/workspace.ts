@@ -3,6 +3,7 @@
  * `.runs/<test>/<run>/` with every run (events, trace, screenshots, decision log).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
@@ -113,10 +114,19 @@ export interface RunMeta {
   askHuman?: true;
   /** Resumed an earlier run: its first `steps` steps were replayed as recorded. */
   resumedFrom?: { runId: string; steps: number };
+  /** The process that ran it: a "running" run whose process is gone was cut off (see `abandoned`). */
+  owner?: { host: string; pid: number };
+  /** Listed as "stopped" because it was still "running" when its process ended (app closed, crash). */
+  abandoned?: true;
 }
+
+/** Runs older than this, still "running" and from before runs recorded their process, were cut off. */
+const OWNERLESS_RUN_LIMIT_MS = 12 * 3600_000;
 
 export class Workspace {
   readonly envFile: string;
+  /** Whether this process is running `runId` now (set by the RunManager). */
+  isActive: (runId: string) => boolean = () => false;
 
   constructor(readonly dir: string) {
     mkdirSync(dir, { recursive: true });
@@ -362,7 +372,26 @@ export class Workspace {
       .map((r) => join(dir, r, "meta.json"))
       .filter(existsSync)
       .map((p) => JSON.parse(readFileSync(p, "utf8")) as RunMeta)
+      .map((m) => (m.status === "running" && this.abandoned(m) ? { ...m, status: "stopped" as const, abandoned: true as const } : m))
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  }
+
+  /**
+   * A run saved as "running" that no process is running any more. Only a run of this computer (or
+   * container) can be judged: another one's process can't be seen from here.
+   */
+  private abandoned(m: RunMeta): boolean {
+    if (this.isActive(m.runId)) return false;
+    const o = m.owner;
+    if (!o) return Date.now() - Date.parse(m.startedAt) > OWNERLESS_RUN_LIMIT_MS;
+    if (o.host !== hostname()) return false;
+    if (o.pid === process.pid) return true; // this process, which isn't running it
+    try {
+      process.kill(o.pid, 0);
+      return false;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "ESRCH";
+    }
   }
 }
 

@@ -7,6 +7,7 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { AiDecider } from "../agent/ai-decider.ts";
 import { AssistedDecider } from "../agent/assisted-decider.ts";
@@ -64,7 +65,9 @@ export class RunManager {
        */
       human?: { channel(): CaptureChannel; headed: boolean };
     },
-  ) {}
+  ) {
+    ws.isActive = (runId) => this.active?.meta.runId === runId && this.active.meta.status === "running";
+  }
 
   get current(): RunMeta | undefined {
     return this.active?.meta.status === "running" ? this.active.meta : undefined;
@@ -153,6 +156,7 @@ export class RunManager {
       ...(resolved ? { profile: resolved } : {}),
       ...(stepByStep ? { stepByStep: true as const } : {}),
       ...(resume ? { resumedFrom: { runId: resume.runId, steps: resume.steps.length } } : {}),
+      owner: { host: hostname(), pid: process.pid },
     };
     const run: ActiveRun = {
       meta,
