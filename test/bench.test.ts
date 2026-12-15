@@ -58,6 +58,19 @@ describe("matchStep", () => {
 });
 
 describe("scoreDecision", () => {
+  test("a click on a box counts as the check the explorer records for it", () => {
+    const untick: Acceptable[] = [{ action: "check", refs: ["e10"], checked: false }];
+    const tick: Acceptable[] = [{ action: "check", refs: ["e10"], checked: true }];
+    const ticked = '- form [ref=e4]\n  - checkbox "Email notifications" [checked] [ref=e10]';
+    const unticked = '- form [ref=e4]\n  - checkbox "Email notifications" [focused] [unchecked] [ref=e10]';
+    expect(scoreDecision({ action: "click", ref: "e10" }, untick, ticked)).toBe("correct");
+    expect(scoreDecision({ action: "click", ref: "e10" }, untick, unticked)).toBe("wrong");
+    expect(scoreDecision({ action: "click", ref: "e10" }, tick, unticked)).toBe("correct");
+    expect(scoreDecision({ action: "click", ref: "e11" }, untick, ticked)).toBe("wrong");
+    expect(scoreDecision({ action: "click", ref: "e10" }, untick)).toBe("wrong"); // no snapshot: can't tell
+    expect(scoreDecision({ action: "click", ref: "e4" }, [{ action: "check", refs: ["e4"], checked: false }], ticked)).toBe("wrong"); // not a box
+  });
+
   const fills: Acceptable[] = [
     { action: "fill", refs: ["e6"], value: "{{EMAIL}}" },
     { action: "fill", refs: ["e8"], value: "{{PASSWORD}}" },

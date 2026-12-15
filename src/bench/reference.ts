@@ -163,9 +163,22 @@ const pathOf = (u: string) => {
   return p.length > 1 ? p.replace(/\/$/, "") : p;
 };
 
-function matches(d: Decision, a: Acceptable): boolean {
-  if (d.action !== a.action) return false;
+/**
+ * Whether a click on `ref` leaves its box ticked, from the snapshot the decision was made on: the
+ * explorer records such a click as a check with that state. Undefined when the snapshot can't say.
+ */
+function clickLeavesChecked(ref: string, snapshot: string | undefined): boolean | undefined {
+  const line = snapshot?.split("\n").find((l) => l.includes(`[ref=${ref}]`));
+  if (!line || !/^\s*- (checkbox|radio|switch|menuitemcheckbox|menuitemradio)\b/.test(line)) return undefined;
+  if (line.includes("[checked=mixed]")) return undefined;
+  const ticked = line.includes("[checked]");
+  return /^\s*- (radio|menuitemradio)\b/.test(line) ? true : !ticked;
+}
+
+function matches(d: Decision, a: Acceptable, snapshot?: string): boolean {
   const refOk = (ref: string | undefined, refs: string[]) => ref !== undefined && refs.includes(ref);
+  if (a.action === "check" && d.action === "click" && refOk(d.ref, a.refs)) return clickLeavesChecked(d.ref, snapshot) === a.checked;
+  if (d.action !== a.action) return false;
   switch (a.action) {
     case "done":
       return true;
@@ -192,10 +205,11 @@ function matches(d: Decision, a: Acceptable): boolean {
   }
 }
 
-export function scoreDecision(d: Decision, acceptable: Acceptable[]): DecisionOutcome {
+/** `snapshot`: the page text the decision was made on (a click on a box counts as the check it records). */
+export function scoreDecision(d: Decision, acceptable: Acceptable[], snapshot?: string): DecisionOutcome {
   const expectsDone = acceptable.length === 1 && acceptable[0]!.action === "done";
   if (d.action === "fail") return "gave-up";
   if (expectsDone) return d.action === "done" ? "correct" : "overshoot";
   if (d.action === "done") return "premature-done";
-  return acceptable.some((a) => matches(d, a)) ? "correct" : "wrong";
+  return acceptable.some((a) => matches(d, a, snapshot)) ? "correct" : "wrong";
 }

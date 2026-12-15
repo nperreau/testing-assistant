@@ -347,7 +347,7 @@ export async function runDecisions(points: DecisionPoint[], opts: CommonOptions 
               schema,
               context: { stepId: p.stepId, stepText: p.input.stepText, snapshot: emptySnap, input: p.input },
             });
-            const outcome = scoreDecision(r.decision, p.acceptable);
+            const outcome = scoreDecision(r.decision, p.acceptable, p.input.snapshot);
             out.push({
               ...base,
               outcome,
