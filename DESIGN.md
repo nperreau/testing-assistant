@@ -299,6 +299,10 @@ Optional `reason` field (first in the schema, ≤ 1 sentence). With `requireReas
 
 - A short, fixed system prompt (rules + the action list), identical across steps so local servers can reuse the prompt cache.
 - The user message, in this order (small models weigh the end most): URL/title, the snapshot, **the whole list of test steps with the current one marked and later ones labelled "later, not now"**, variable names, last error, the current step, actions already done for it, and the question: does that complete the step? If yes `done`, else the one next action.
+- **The page's own words, everywhere the model reads.** Small models misread anything that isn't the snapshot's vocabulary (seen with Qwen3.5-9B, 2026-12-15):
+  - "Already done" names each element as the snapshot does (`click button "Theme Light"`, `check checkbox "Email notifications" = false`, `click button "Add to cart" in article "Blue Mug"` for a scoped locator), not as Playwright code: in code the model took them for "selectors which aren't refs" and did the step again. People (CLI, the recording overlay, the chat) still see the code.
+  - The snapshot says `[focused]` for Playwright's `[active]` (read as "on": an unticked, focused checkbox got clicked again) and `[unchecked]` on a checkbox, radio or switch that isn't ticked.
+- **Actions that would record the wrong thing** are turned into the right one or refused with how: a click that ticks or unticks a box is recorded as `check` with the state it left (a replayed click toggles whatever the box is then); a click on a native `<select>` is refused with `{"action":"select",…}` and the dropdown's options (it chooses nothing and would stay in the trace).
 - **Assertions come only from step text.** The prompt says: use `assert` only when the step asks to check or verify something. Observed effects of actions are recorded (§9) but never become assertions on their own.
 - Prompt variants are versioned files (`prompts/v1.md`, …) so they can be benchmarked like models.
 

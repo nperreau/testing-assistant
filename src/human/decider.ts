@@ -11,6 +11,7 @@ import { z } from "zod";
 import { DecisionSchema, type Decision } from "../agent/actions.schema.ts";
 import { DecideError, type Decided, type Decider, type DeciderHooks, type HelpTrigger, type Situation } from "../agent/decider.ts";
 import type { Snapshot } from "../browser/snapshot.ts";
+import { summarize } from "../trace/summarize.ts";
 import type { TraceAction } from "../trace/trace.schema.ts";
 import { choicesFor, type ElementChoices } from "./choices.ts";
 import { tagRefs } from "./tags.ts";
@@ -105,7 +106,7 @@ export class HumanDecider implements Decider {
     await tagRefs(s.page, snap);
     const st = s.state;
     // What the step has recorded: the person may remove some of it while deciding.
-    let recorded = recordedOf(st.done, s.actions);
+    let recorded = recordedOf(s.actions);
 
     const tools: CaptureTools = {
       page: s.page,
@@ -121,7 +122,7 @@ export class HumanDecider implements Decider {
       remove: (index) => {
         const now = hooks.removeAction(index);
         if (!now) return undefined;
-        recorded = recordedOf(now.done, now.actions);
+        recorded = recordedOf(now.actions);
         return recorded;
       },
     };
@@ -162,8 +163,12 @@ export class HumanDecider implements Decider {
   }
 }
 
-/** The turn's view of what the step has recorded: one line each, and the last one as recorded. */
-function recordedOf(done: string[], actions: readonly TraceAction[]): Pick<HumanTurn, "done" | "lastRecorded"> {
+/**
+ * The turn's view of what the step has recorded: one line each, with its locator (the person
+ * checks what got recorded; the model's own lines name elements as the page does), and the last one.
+ */
+function recordedOf(actions: readonly TraceAction[]): Pick<HumanTurn, "done" | "lastRecorded"> {
+  const done = actions.map(summarize);
   const last = actions.at(-1);
   return last && done.length
     ? { done, lastRecorded: { summary: done.at(-1)!, fragile: "target" in last && !!last.target?.fragile } }

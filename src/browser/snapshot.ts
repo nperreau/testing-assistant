@@ -272,6 +272,8 @@ export interface RenderOptions {
 
 const DIALOG_ROLES = new Set(["dialog", "alertdialog"]);
 
+const CHECKABLE = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"]);
+
 function renderLines(nodes: SnapNode[], opts: RenderOptions, depth: number, keep: (n: SnapNode) => boolean): string[] {
   const lines: string[] = [];
   for (const n of nodes) {
@@ -285,8 +287,13 @@ function renderLines(nodes: SnapNode[], opts: RenderOptions, depth: number, keep
     if (n.name !== undefined) head += ` ${JSON.stringify(n.name)}`;
     for (const [k, v] of Object.entries(n.attrs)) {
       if (opts.compact && k === "cursor") continue;
-      head += v === "true" ? ` [${k}]` : ` [${k}=${v}]`;
+      // Playwright's [active] is the focused element; models read it as "on" (seen: Qwen3.5-9B
+      // took an unticked, focused checkbox for ticked and clicked it again).
+      const name = opts.compact && k === "active" ? "focused" : k;
+      head += v === "true" ? ` [${name}]` : ` [${name}=${v}]`;
     }
+    // A box with no [checked] is unticked; say so rather than leave the model to infer it.
+    if (opts.compact && CHECKABLE.has(n.role) && n.attrs.checked === undefined) head += " [unchecked]";
     if (n.ref) head += ` [ref=${n.ref}]`;
     const indent = "  ".repeat(depth);
     const value = n.value !== undefined ? `: ${n.value}` : "";

@@ -136,6 +136,9 @@ describe("explorer with the scripted model", () => {
       inner: { kind: "role", role: "button", name: "Delete", exact: true },
     });
     expect(del.type === "click" && del.target.fragile).toBe(false);
+    // The model is told which of the repeated buttons it clicked, in the page's words.
+    const prompts = readFileSync(r.logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { stepId: string; messages: { content: string }[] });
+    expect(prompts.filter((p) => p.stepId === "s2").at(-1)!.messages.at(-1)!.content).toContain('- click button "Delete" in row "Bob"');
     const check = r.trace.steps[2]!.actions[0]!;
     expect(check).toMatchObject({ type: "assert", kind: "text", expected: "Deleted Bob" });
     expect(check.type === "assert" && check.target?.locator).toEqual({ kind: "role", role: "status" });
@@ -341,6 +344,35 @@ steps:
     expect(rejected[0]).toMatch(/native dropdown: clicking it chooses nothing\. Use \{"action":"select","ref":"e\d+","option":"…"\} with one of its options: "English", "German", "French"/);
     expect(r.trace.steps[1]!.actions.map((a) => a.type)).toEqual(["select"]);
     expect(r.trace.status).toBe("complete");
+    // "Already done" names the element as the page does, not in Playwright code.
+    const prompts = readFileSync(r.logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { stepId: string; messages: { content: string }[] });
+    const last = prompts.filter((p) => p.stepId === "s2").at(-1)!.messages.at(-1)!.content;
+    expect(last).toContain('Already done for this step:\n- select combobox "Language" = German');
+    expect(last).not.toContain("getByRole");
+  });
+
+  test("a click that unticks a box is recorded as check = false, and the replay passes", async () => {
+    const { y, d } = writeCase(
+      "click-checkbox",
+      `name: Click checkbox
+baseURL: http://127.0.0.1:3000
+steps:
+  - Go to /preferences
+  - Turn off email notifications
+`,
+      {
+        steps: {
+          s1: [{ action: "goto", url: "/preferences" }, { action: "done" }],
+          s2: [{ action: "click", target: { role: "checkbox", name: "Email notifications" } }, { action: "done" }],
+        },
+      },
+    );
+    const r = await run(y, d);
+    expect(r.trace.steps[1]!.actions).toMatchObject([{ type: "check", checked: false }]);
+    const prompts = readFileSync(r.logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { stepId: string; messages: { content: string }[] });
+    expect(prompts.filter((p) => p.stepId === "s2").at(-1)!.messages.at(-1)!.content).toContain('- check checkbox "Email notifications" = false');
+    expect(r.trace.status).toBe("complete");
+    expect(r.trace.replay?.passed).toBe(true);
   });
 
   test("failed attempts are listed for the model, repeats are refused, and the step fails after 4 in a row", async () => {

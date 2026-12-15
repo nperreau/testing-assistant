@@ -24,7 +24,8 @@ import { DecisionLog } from "../llm/log.ts";
 import type { TokenUsage } from "../llm/types.ts";
 import { Redactor } from "../redact.ts";
 import { httpCredentials, placeholdersIn, substitute, type LoadedTest } from "../testfile.ts";
-import { toCode } from "../trace/locator.ts";
+import { toCode, type Locator as Locator_ } from "../trace/locator.ts";
+import { summarize } from "../trace/summarize.ts";
 import { replay } from "../trace/replay.ts";
 import type { Observed, Step, SuggestedAssertion, Target, Trace, TraceAction } from "../trace/trace.schema.ts";
 import type { ActingDecision } from "./actions.schema.ts";
@@ -541,13 +542,13 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           removeAction: (index) => {
             const [removed] = step.actions.splice(index, 1);
             if (!removed) return undefined;
-            const [summary] = done.splice(index, 1);
+            done.splice(index, 1);
             stats.actions--;
             if ("target" in removed && removed.target?.fragile) stats.fragileLocators--;
             // "You just did exactly this" was about the removed action: doing it again is fine.
             last = undefined;
             limit++;
-            emit({ type: "action-removed", stepId: step.id, actionId: removed.id, summary: summary ?? summarize(removed) });
+            emit({ type: "action-removed", stepId: step.id, actionId: removed.id, summary: summarize(removed) });
             return { done: [...done], actions: [...step.actions] };
           },
         };
@@ -625,7 +626,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             throw new HarnessError(`you already tried ${attempted} for this step and it didn't work; do something different, or reply "fail" if the step can't be done`);
           }
           if ("ref" in decision && decision.ref) activity("acting", "Finding the element…");
-          const action = await toTraceAction(page, ctx, decidedOn, decision, `${step.id}.a${made + 1}`, test, redactor, {
+          let action = await toTraceAction(page, ctx, decidedOn, decision, `${step.id}.a${made + 1}`, test, redactor, {
             testIdAttribute: opts.testIdAttribute ?? "data-testid",
           }).catch((e: unknown) => {
             throw e instanceof RefError || e instanceof LocatorError ? new HarnessError(e.message) : e;
@@ -686,6 +687,12 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           if (left) throw new HarnessError(`${blockedMessage(left, policy)}; do something else, or reply "fail" if the step needs that address`);
           if (actionFailure) throw actionFailure;
           const observed = diff(before, await observe(page), redactor);
+          // A click that ticked or unticked a box is kept as the state it gave: a replayed click
+          // toggles whatever the box is then, a check sets it (and "Already done" says which way).
+          if (action.type === "click" && !observed.urlChanged && CHECK_ROLES.has(action.target.fingerprint?.role ?? "")) {
+            const checked = await live(ctx, action.target).isChecked({ timeout: 2000 }).catch(() => undefined);
+            if (checked !== undefined) action = { id: action.id, type: "check", target: action.target, checked };
+          }
           if (action.type !== "assert") {
             action.observed = observed;
             const suggested = suggestAssertions(observed, test.file.baseURL);
@@ -698,8 +705,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
           stats.actions++;
           const fragile = "target" in action && !!action.target?.fragile;
           if (fragile) stats.fragileLocators++;
-          const summary = summarize(action);
-          done.push(summary);
+          done.push(redactor.redact(doneLine(action)));
           last = { key, effect: hasEffect(observed) };
           lastError = undefined;
           actionError = undefined;
@@ -721,7 +727,7 @@ export async function explore(opts: ExploreOptions): Promise<ExploreResult> {
             type: "action",
             stepId: step.id,
             actionId: action.id,
-            summary,
+            summary: summarize(action),
             observed: action.observed,
             fragile,
             reason: decision.reason,
@@ -1007,23 +1013,60 @@ function targetName(t: NonNullable<Extract<TraceAction, { type: "click" }>["targ
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-function summarize(a: TraceAction): string {
-  const loc = "target" in a && a.target ? toCode(a.target.locator) : "";
+/**
+ * An action as the model reads it under "Already done": the element in the page's own words
+ * (`click button "Theme Light"`), as the snapshot shows elements. In Playwright code the model took
+ * these lines for something else (seen with Qwen3.5-9B: "they're trying to use getByRole selectors
+ * which aren't refs") and did the step again.
+ */
+function doneLine(a: TraceAction): string {
+  const el = "target" in a && a.target ? elementWords(a.target) : "";
   switch (a.type) {
     case "goto":
       return `goto ${a.url}`;
     case "click":
-      return `click ${loc}`;
+      return `click ${el}`;
     case "fill":
-      return `fill ${loc} = ${a.value}`;
+      return `fill ${el} = ${a.value}`;
     case "select":
-      return `select ${loc} = ${a.option}`;
+      return `select ${el} = ${a.option}`;
     case "check":
-      return `check ${loc} = ${a.checked}`;
+      return `check ${el} = ${a.checked}`;
     case "press":
-      return `press ${a.key}${loc ? ` on ${loc}` : ""}`;
+      return `press ${a.key}${el ? ` on ${el}` : ""}`;
     case "assert":
-      return `assert ${a.kind}${loc ? ` ${loc}` : ""}${a.expected !== undefined ? ` "${a.expected}"` : ""}`;
+      return `assert ${a.kind}${el ? ` ${el}` : ""}${a.expected !== undefined ? ` "${a.expected}"` : ""}`;
+  }
+}
+
+/**
+ * `button "Theme Light"`, as in the snapshot, with where it is when the locator needed that
+ * (`button "Add to cart" in listitem "Blue Mug"`); the locator's code when it had no role or name.
+ */
+function elementWords(t: NonNullable<Extract<TraceAction, { type: "click" }>["target"]>): string {
+  const f = t.fingerprint;
+  const name = (f?.name?.trim() || f?.text?.trim())?.replace(/\s+/g, " ");
+  const el = f?.role && name ? `${f.role} ${JSON.stringify(clip(name, 80))}` : name ? JSON.stringify(clip(name, 80)) : undefined;
+  if (!el) return toCode(t.locator);
+  const l = t.locator;
+  if (l.kind === "within") return `${el} in ${locatorWords(l.container)}`;
+  if (l.kind === "nth") return `${el} (number ${l.index + 1} of its kind)`;
+  return el;
+}
+
+/** A locator in the snapshot's words, for the container of a scoped one. */
+function locatorWords(l: Locator_): string {
+  switch (l.kind) {
+    case "role":
+      return l.name ? `${l.role} ${JSON.stringify(clip(l.name, 60))}` : l.role;
+    case "label":
+    case "placeholder":
+    case "text":
+      return JSON.stringify(clip(l.text, 60));
+    case "within":
+      return `${locatorWords(l.inner)} in ${locatorWords(l.container)}`;
+    default:
+      return toCode(l);
   }
 }
 

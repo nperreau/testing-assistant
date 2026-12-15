@@ -184,6 +184,28 @@ d("redaction", () => {
     for (const n of walk(s.roots)) if (n.value) n.value = r.redact(n.value);
     const out = renderSnapshot(s, { compact: true, maxTokens: 10_000 });
     expect(out).not.toContain("hunter2");
-    expect(out).toContain('textbox "Password" [active] [ref=e8]: {{PASSWORD}}');
+    expect(out).toContain('textbox "Password" [focused] [ref=e8]: {{PASSWORD}}');
+  });
+});
+
+d("states the model can't misread", () => {
+  const render = (yaml: string) => {
+    const roots = parseAriaSnapshot(yaml);
+    return renderSnapshot({ url: "http://x", title: "t", roots, byRef: indexByRef(roots) }, { compact: true, maxTokens: 10_000 });
+  };
+  test("focus is [focused], not Playwright's [active] (models took it for 'on')", () => {
+    const out = render('- checkbox "Email notifications" [active] [ref=e10]');
+    expect(out).toContain('checkbox "Email notifications" [focused] [unchecked] [ref=e10]');
+    expect(out).not.toContain("[active]");
+  });
+  test("a box with no [checked] says [unchecked]; ticked and mixed ones are left as they are", () => {
+    const out = render(
+      ['- checkbox "A" [checked] [ref=e1]', '- checkbox "B" [checked=mixed] [ref=e2]', '- radio "C" [ref=e3]', '- switch "D" [ref=e4]', '- button "E" [ref=e5]'].join("\n"),
+    );
+    expect(out).toContain('checkbox "A" [checked] [ref=e1]');
+    expect(out).toContain('checkbox "B" [checked=mixed] [ref=e2]');
+    expect(out).toContain('radio "C" [unchecked] [ref=e3]');
+    expect(out).toContain('switch "D" [unchecked] [ref=e4]');
+    expect(out).toContain('button "E" [ref=e5]');
   });
 });
