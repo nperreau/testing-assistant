@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { fromOllama, fromOpenAiList, fromLmStudio } from "../src/server/capabilities.ts";
 import { newProfileId, prefill, profileName, type ModelInfo } from "../src/server/profiles.ts";
-import { DEFAULT_PROVIDERS, ProfileSchema, resolveProfile, SettingsSchema, SettingsStore, type Profile } from "../src/server/settings.ts";
+import { DEFAULT_PROVIDERS, listTimeout, ProfileSchema, resolveProfile, SettingsSchema, SettingsStore, type Profile } from "../src/server/settings.ts";
 
 const settings = SettingsSchema.parse({ providers: DEFAULT_PROVIDERS });
 const profile = (p: Partial<Profile>): Profile => ProfileSchema.parse({ id: "p", name: "P", providerId: "lmstudio", model: "m", ...p });
@@ -167,5 +167,16 @@ describe("settings from before profiles", () => {
     const dir = mkdtempSync(join(tmpdir(), "explorer-profiles-"));
     writeFileSync(join(dir, "ui.json"), JSON.stringify({ providers: DEFAULT_PROVIDERS }));
     expect(new SettingsStore(dir).get().profiles).toEqual([]);
+  });
+});
+
+describe("model list timeout", () => {
+  test("a server on this computer gets 4 s, a hosted API longer (a cold connection can take seconds)", () => {
+    const p = (endpoint: string) => ({ id: "x", name: "x", kind: "openai-compatible" as const, endpoint, enabled: true });
+    expect(listTimeout(p("http://localhost:1234/v1"))).toBe(4000);
+    expect(listTimeout(p("http://127.0.0.1:47831/v1"))).toBe(4000);
+    expect(listTimeout(p("https://api.anthropic.com"))).toBe(10000);
+    expect(listTimeout(p("http://192.168.1.20:1234/v1"))).toBe(10000);
+    expect(listTimeout(p("not a url"))).toBe(4000);
   });
 });

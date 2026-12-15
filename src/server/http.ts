@@ -22,7 +22,7 @@ import { EndpointError } from "../llm/endpoint.ts";
 import { ModelError } from "../llm/types.ts";
 import { TestFileError } from "../testfile.ts";
 import { Busy, type RunChoice, type RunManager } from "./runs.ts";
-import { ConnectError, connectLink, listModels, modelFor, ProviderSchema, SQUASH_SECRET_ENV, UnknownProfile, type ModelChoice, type SettingsStore } from "./settings.ts";
+import { ConnectError, connectLink, listModels, listTimeout, modelFor, ProviderSchema, SQUASH_SECRET_ENV, UnknownProfile, type ModelChoice, type SettingsStore } from "./settings.ts";
 import { CapabilityCache, checkModel } from "./capabilities.ts";
 import { checkConnection, normalizeSquashUrl, parseTestCaseRefs, SquashClient, SquashError } from "../squash/client.ts";
 import { importTestCase, type ImportOptions } from "../squash/convert.ts";
@@ -189,7 +189,8 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
 
     if (a === "providers" && b === "check" && method === "POST") {
       const body = (await readJson(req)) as { provider: unknown; apiKey?: string };
-      return json(res, 200, await listModels(ProviderSchema.parse(body.provider), 6000, body.apiKey));
+      const provider = ProviderSchema.parse(body.provider);
+      return json(res, 200, await listModels(provider, Math.max(6000, listTimeout(provider)), body.apiKey));
     }
 
     if (a === "providers" && b === "connect" && method === "POST") {

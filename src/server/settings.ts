@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { createModel, ConfigSchema, type ModelSelection } from "../config.ts";
 import { JsonStrategy } from "../llm/decide.ts";
+import { isLoopback } from "../browser/guard.ts";
 import { anthropicClient, anthropicErrorText, ANTHROPIC_ENDPOINT } from "../llm/backends/anthropic.ts";
 import { ScriptedModel } from "../llm/backends/scripted.ts";
 import type { DecisionModel } from "../llm/types.ts";
@@ -277,8 +278,22 @@ export interface ProviderModels {
   error?: string;
 }
 
+/**
+ * How long a model list may take. A server on this computer answers at once or isn't running; a
+ * hosted API can take seconds on a cold connection (seen: Anthropic's past 4 s, then 0.2 s).
+ */
+export function listTimeout(p: Provider): number {
+  let host: string;
+  try {
+    host = new URL(p.endpoint).hostname;
+  } catch {
+    return 4000;
+  }
+  return isLoopback(host) ? 4000 : 10000;
+}
+
 /** `apiKey` overrides the stored key (testing a key before saving it). */
-export async function listModels(p: Provider, timeoutMs = 4000, apiKey?: string): Promise<ProviderModels> {
+export async function listModels(p: Provider, timeoutMs = listTimeout(p), apiKey?: string): Promise<ProviderModels> {
   const base = p.endpoint.replace(/\/+$/, "");
   try {
     if (p.kind === "ollama") {
@@ -448,11 +463,11 @@ export async function connectLink(store: SettingsStore, link: string, name?: str
     ? { ...existing, enabled: true, ...(name?.trim() ? { name: name.trim() } : {}) }
     : { id, name: name?.trim() || fallbackName, kind: "openai-compatible", endpoint: norm.endpoint, enabled: true };
 
-  let check = await listModels(provider, 6000, apiKey);
+  let check = await listModels(provider, Math.max(6000, listTimeout(provider)), apiKey);
   // A link to some other path on the right server: try the usual OpenAI-compatible base too.
   const usual = `${u.origin}/v1`;
   if (!check.ok && !existing && norm.endpoint !== usual) {
-    const retry = await listModels({ ...provider, endpoint: usual }, 6000, apiKey);
+    const retry = await listModels({ ...provider, endpoint: usual }, Math.max(6000, listTimeout(provider)), apiKey);
     if (retry.ok) {
       provider.endpoint = usual;
       check = retry;
